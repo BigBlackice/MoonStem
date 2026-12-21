@@ -1,0 +1,7 @@
+numpy>=1.26
+librosa>=0.11,<0.12
+pretty-midi>=0.2.10,<0.3
+Pillow>=10
+onnxruntime>=1.20
+scipy>=1.10
+soundfile>=0.12.1

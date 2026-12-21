@@ -1,0 +1,20 @@
+{
+  "style": "Ribbon + bars",
+  "palette": "Moonlight",
+  "primary": "#c5d6ff",
+  "secondary": "#8299d9",
+  "opacity": 0.69,
+  "glow": 0.3,
+  "radius": 0.135,
+  "x": 0.25,
+  "y": 0.55,
+  "response": 0.65,
+  "thickness": 2.1,
+  "pulse": 0.12,
+  "particles": false,
+  "fps": 60,
+  "width": 1920,
+  "height": 1080,
+  "fit": "Fit entire image",
+  "smoothing": 0.5
+}

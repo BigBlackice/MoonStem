@@ -1,0 +1,192 @@
+name: Build release executables
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-2022
+            executable: moonstem.exe
+            asset: build/moonstem-windows-x64-portable.zip
+            test_executable: build/portable-check/moonstem.dist/moonstem.exe
+          - target: linux-x64
+            runner: ubuntu-22.04
+            executable: moonstem
+            asset: build/moonstem-linux-x64.AppImage
+            test_executable: build/moonstem-linux-x64.AppImage
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install Linux build tools, AppImage support and FFmpeg
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential patchelf ffmpeg tk tcl libfuse2 squashfs-tools desktop-file-utils
+
+      - name: Install Windows FFmpeg
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Install Python build dependencies
+        run: python -m pip install -r requirements.txt nuitka==4.4.3
+
+      - name: Verify source workflow
+        run: python -m unittest discover -s tests -v
+
+      - name: Compile application
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          installer_options=()
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            version=0.0.0
+            if [[ "$GITHUB_REF_NAME" =~ ^[vV]?([0-9]+(\.[0-9]+){0,3})([-+].*)?$ ]]; then
+              version="${BASH_REMATCH[1]}"
+            fi
+            installer_options+=(--linux-create-installer --linux-installer-output=moonstem-linux-x64.AppImage
+              --product-name=Moonstem --company-name=Moonstem "--product-version=$version"
+              --linux-app-icon=assets/icons/moonstem.png)
+          fi
+          python -m nuitka --mode=standalone --assume-yes-for-downloads \
+            --no-deployment-flag=self-execution \
+            --output-dir=build --output-filename=${{ matrix.executable }} \
+            "${installer_options[@]}" \
+            --enable-plugin=tk-inter --numba-enable-jit=yes \
+            --include-package=librosa --include-package-data=librosa \
+            --include-distribution-metadata=librosa \
+            --include-data-dir=assets=assets \
+            --include-data-files=vendor/basic_pitch/LICENSE=vendor/basic_pitch/LICENSE \
+            --include-data-files=vendor/basic_pitch/NOTICE=vendor/basic_pitch/NOTICE \
+            --include-data-files=README.md=README.md \
+            moonstem.py
+
+      - name: Archive Windows portable distribution
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -c "import shutil; shutil.make_archive('build/moonstem-windows-x64-portable', 'zip', 'build', 'moonstem.dist')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath ${{ matrix.asset }} -DestinationPath build/portable-check
+
+      - name: Verify compiled MIDI and video modes
+        env:
+          MOONSTEM_EXE: ${{ matrix.test_executable }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: python -m unittest discover -s tests -v
+
+      - name: Build Windows self-extracting installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if ($compiler) {
+            $iscc = $compiler.Source
+          } else {
+            $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+            if (-not (Test-Path -LiteralPath $iscc)) {
+              choco install innosetup --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+          $version = '0.0.0'
+          if ($env:GITHUB_REF_NAME -match '^[vV]?([0-9]+(?:\.[0-9]+){0,3})(?:[-+].*)?$') {
+            $version = $Matches[1]
+          }
+          & $iscc "/DAppVersion=$version" (Resolve-Path 'installer/windows/moonstem.iss').Path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify installed application and PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:ProgramFiles 'Moonstem'
+          $environmentKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+          function Read-MachinePath {
+            (Get-Item -LiteralPath $environmentKey).GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+          }
+          function Invoke-Setup($file) {
+            $process = Start-Process -FilePath $file -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru -WindowStyle Hidden
+            if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          }
+          $before = Read-MachinePath
+          if ((Test-Path -LiteralPath $installDir) -or ($before.Split(';') -contains $installDir)) {
+            throw 'The verification runner already has Moonstem installed.'
+          }
+          $setup = (Resolve-Path 'build/moonstem-windows-x64-setup.exe').Path
+          try {
+            Invoke-Setup $setup
+            $installedPath = Read-MachinePath
+            if (@($installedPath.Split(';') | Where-Object { $_ -eq $installDir }).Count -ne 1) {
+              throw 'Moonstem was not added to the machine PATH exactly once.'
+            }
+            Invoke-Setup $setup
+            if ((Read-MachinePath) -cne $installedPath) { throw 'Reinstallation altered the existing PATH.' }
+            $env:MOONSTEM_EXE = Join-Path $installDir 'moonstem.exe'
+            python -m unittest discover -s tests -v
+            if ($LASTEXITCODE -ne 0) { throw 'Installed application tests failed.' }
+          } finally {
+            $uninstaller = Join-Path $installDir 'unins000.exe'
+            if (Test-Path -LiteralPath $uninstaller) {
+              Invoke-Setup $uninstaller
+              if ((Read-MachinePath) -cne $before) { throw 'Uninstall did not restore the machine PATH.' }
+            }
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moonstem-${{ matrix.target }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: moonstem-windows-x64-setup
+          path: build/moonstem-windows-x64-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: moonstem-*
+          path: release-assets
+          merge-multiple: true
+      - name: Attach binaries to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY"

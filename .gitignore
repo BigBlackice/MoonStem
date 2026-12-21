@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+projects/
+.pytest_cache/
+*.partial.mp4
+*.log
+build/
+dist/

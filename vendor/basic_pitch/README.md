@@ -1,0 +1,3 @@
+Subset of Spotify Basic Pitch 0.4.0, including its original ICASSP 2022 ONNX model in `assets/models/basic_pitch/nmp.onnx`, from the official `basic-pitch` PyPI release. See [upstream](https://github.com/spotify/basic-pitch), LICENSE and NOTICE.
+
+Moonstem distributes the inference files locally, uses package-relative imports, retains the ONNX inference backend, and makes optional salience sonification imports lazy. This lets requirements.txt install the runtime on newer Python versions without the upstream package's legacy TensorFlow installation requirement. Moonstem also adds cooperative inference cancellation and fixes note-decoding edge cases and pitch-bend resets.
