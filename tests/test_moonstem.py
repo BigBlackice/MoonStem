@@ -90,6 +90,15 @@ class MoonstemTest(unittest.TestCase):
                 visualizer.render_static(audio, None, output, visualizer.Settings(width=320, height=180, fps=24),
                                          cancel=lambda: next(checks, True))
             self.assertEqual(set(root.iterdir()), before)
+            settings = visualizer.Settings(width=320, height=180, fps=24)
+            for limit, expected in ((None, 1.0), (0.5, 0.5), (3.0, 1.0)):
+                with self.subTest(limit=limit):
+                    video = root / 'static.mp4'
+                    visualizer.render_static(audio, None, video, settings, limit=limit)
+                    duration = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                               "-of", "default=nw=1:nk=1", str(video)],
+                                              check=True, capture_output=True, text=True)
+                    self.assertAlmostEqual(float(duration.stdout), expected, delta=0.1)
 
     def test_basic_pitch_edge_cases(self):
         from vendor.basic_pitch import note_creation

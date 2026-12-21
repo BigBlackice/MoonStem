@@ -546,7 +546,7 @@ def render(project=None, master=None, art=None, output=None, visualizer=None, pr
         raise FileExistsError(f"Output already exists: {output}. Specify --output to replace it.")
     output.parent.mkdir(parents=True, exist_ok=True)
     meta = generated_file(project, f"video/{output.stem}.json") if project and default_output and not still else None
-    signature = {"version": 3, "master": digest(master), "art": digest(art) if art else None,
+    signature = {"version": 3 if preset else 4, "master": digest(master), "art": digest(art) if art else None,
                  "preset": hashlib.sha256(preset_bytes).hexdigest() if preset_bytes is not None else None,
                  "preview": preview} if meta else None
     previous = cached(meta, signature) if meta else None

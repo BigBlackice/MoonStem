@@ -83,11 +83,18 @@ def run_ffmpeg(args, cancel=lambda:False, capture=False):
                 raise
 
 
+def decode_mono(audio, sample_rate, cancel):
+    raw = run_ffmpeg(['-v', 'error', '-i', str(audio), '-map', '0:a:0', '-ac', '1',
+                      '-ar', str(sample_rate), '-f', 'f32le', '-'], cancel, capture=True)
+    samples = np.frombuffer(raw, dtype='<f4')
+    if not len(samples):
+        raise ValueError('Audio file contains no samples.')
+    return samples
+
+
 def analyze(audio,fps=60,progress=lambda *a:None,smoothing=0.5,cancel=lambda:False):
     # Decode once to a mono analysis signal; the exported track is mapped separately in stereo.
-    raw=run_ffmpeg(['-v','error','-i',str(audio),'-map','0:a:0','-ac','1','-ar','24000','-f','f32le','-'],cancel,capture=True)
-    x=np.frombuffer(raw,dtype='<f4'); sr=24000
-    if not len(x): raise ValueError('Audio file contains no samples.')
+    sr=24000; x=decode_mono(audio,sr,cancel)
     n=4096; bins=np.fft.rfftfreq(n,1/sr); edges=np.geomspace(35,11000,49)
     groups=[np.where((bins>=a)&(bins<b))[0] for a,b in zip(edges[:-1], edges[1:])]
     for i,g in enumerate(groups):
@@ -372,6 +379,11 @@ def render_static(audio, art, output, s, limit=None, cancel=lambda:False):
         raise ValueError('Choose an MP4 output file.')
     if output.resolve() == Path(audio).resolve() or (art is not None and output.resolve() == Path(art).resolve()):
         raise ValueError('Choose an output path different from your source files.')
+    # Older FFmpeg versions can encode extra video frames with -shortest alone.
+    sample_rate = 24000
+    duration = len(decode_mono(audio, sample_rate, cancel)) / sample_rate
+    if limit is not None:
+        duration = min(duration, limit)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         image = Path(temp) / 'background.png'
         movie = Path(temp) / 'video.mp4'
@@ -379,9 +391,8 @@ def render_static(audio, art, output, s, limit=None, cancel=lambda:False):
         cmd = ['-hide_banner', '-loglevel', 'error', '-loop', '1', '-framerate', str(s.fps),
                '-i', str(image), '-i', str(audio), '-map', '0:v:0', '-map', '1:a:0',
                '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p',
-               '-c:a', 'aac', '-b:a', '320k', '-movflags', '+faststart', '-shortest']
-        if limit is not None:
-            cmd.extend(['-t', str(limit)])
+               '-c:a', 'aac', '-b:a', '320k', '-movflags', '+faststart', '-shortest',
+               '-t', f'{duration:.6f}']
         run_ffmpeg([*cmd, str(movie)], cancel)
         if cancel(): raise InterruptedError('Export cancelled')
         movie.replace(output)
