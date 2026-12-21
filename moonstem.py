@@ -1,4 +1,4 @@
-"""Moonstem: a local Suno-to-DAW-to-video workflow."""
+"""MoonStem: a local audio stem-to-MIDI and video production workflow."""
 
 import argparse
 import hashlib
@@ -613,7 +613,7 @@ def launch_gui(project=None, studio=False):
 
 def main(argv=None):
     if sys.version_info < (3, 11):
-        print("Moonstem requires Python 3.11 or newer.", file=sys.stderr)
+        print("MoonStem requires Python 3.11 or newer.", file=sys.stderr)
         return 1
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-m", "--mode", choices=("gui", "midi", "video"), required=True, help="Select the workflow mode")

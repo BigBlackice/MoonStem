@@ -1,6 +1,6 @@
 ﻿# Visualizer templates
 
-Moonlight, Amethyst, Ice Blue and Silver are bundled presets for Moonstem's circular spectrum renderer.
+Moonlight, Amethyst, Ice Blue and Silver are bundled presets for MoonStem's circular spectrum renderer.
 
 ```sh
 python moonstem.py -m video -i master.wav --art cover.png --visualizer "Ice Blue" -o song.mp4

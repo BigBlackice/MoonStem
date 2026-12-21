@@ -1,4 +1,4 @@
-"""Desktop entry point for Moonstem's CLI workflow."""
+"""Desktop entry point for MoonStem's CLI workflow."""
 
 import os
 import queue
@@ -16,7 +16,7 @@ from moonstem import COMPILED_EXE, PROJECTS_DIR, ROOT, command_line
 def launch():
     working_dir = Path.cwd() if COMPILED_EXE else ROOT
     root = tk.Tk()
-    root.title("Moonstem")
+    root.title("MoonStem")
     root.geometry("1080x820")
     root.minsize(850, 620)
     root.configure(bg="#111521")
@@ -30,8 +30,8 @@ def launch():
 
     layout = ttk.Frame(root, padding=23)
     layout.pack(fill="both", expand=True, padx=10, pady=10)
-    ttk.Label(layout, text="Moonstem", style="Title.TLabel").pack(anchor="w")
-    ttk.Label(layout, text="Suno stems • DAW arrangement • YouTube video").pack(anchor="w", pady=(0, 20))
+    ttk.Label(layout, text="MoonStem", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(layout, text="Audio stems • DAW arrangement • MP4 video").pack(anchor="w", pady=(0, 20))
     work = ttk.Frame(layout)
     work.pack(fill="both", expand=True)
     left_host = ttk.Frame(work, padding=(0, 0, 14, 0))
@@ -93,8 +93,8 @@ def launch():
     ttk.Label(left, text="Project", style="Section.TLabel").pack(anchor="w")
     field("Project folder", project, lambda: select(project, directories=True))
     ttk.Label(left, text="For a new song, type a new folder name.", wraplength=410).pack(anchor="w", pady=(4, 9))
-    field("Original Suno WAV", mix, lambda: select(mix, types=[("WAV audio", "*.wav")]))
-    field("Suno stems (WAV, ZIP or folder)", stems, lambda: select(stems, types=[("Audio or ZIP", "*.zip *.wav")]), lambda: select(stems, directories=True))
+    field("Original mix WAV", mix, lambda: select(mix, types=[("WAV audio", "*.wav")]))
+    field("Audio stems (WAV, ZIP or folder)", stems, lambda: select(stems, types=[("Audio or ZIP", "*.zip *.wav")]), lambda: select(stems, directories=True))
     field("Cover artwork", art, lambda: select(art, types=[("Artwork", "*.png *.jpg *.jpeg *.webp *.bmp")]))
 
     ttk.Label(right, text="Activity", style="Section.TLabel").pack(anchor="w")
@@ -126,7 +126,7 @@ def launch():
         except OSError as exc:
             task_dir.cleanup()
             task_dir = None
-            messagebox.showerror("Moonstem", str(exc))
+            messagebox.showerror("MoonStem", str(exc))
             return
         append(f"\n▶ {command.title()}\n")
         status.set(f"Running {command}…")
@@ -145,7 +145,7 @@ def launch():
 
     def ingest():
         if not all(value.get().strip() for value in (project, stems)):
-            messagebox.showinfo("Moonstem", "Choose a project folder and stems.")
+            messagebox.showinfo("MoonStem", "Choose a project folder and stems.")
             return
         extra = []
         if mix.get().strip():
@@ -157,12 +157,12 @@ def launch():
 
     def existing():
         if not project.get().strip():
-            messagebox.showinfo("Moonstem", "Choose a project folder first.")
+            messagebox.showinfo("MoonStem", "Choose a project folder first.")
             return None
         path = Path(project.get().strip()).expanduser().resolve()
         if (path / "project.json").is_file():
             return path
-        messagebox.showinfo("Moonstem", "Choose an existing project or import one first.")
+        messagebox.showinfo("MoonStem", "Choose an existing project or import one first.")
         return None
 
     def stage(*args):
@@ -179,7 +179,7 @@ def launch():
                 else:
                     subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
             except OSError as exc:
-                messagebox.showerror("Moonstem", str(exc))
+                messagebox.showerror("MoonStem", str(exc))
 
     def studio():
         path = existing()
@@ -190,7 +190,7 @@ def launch():
                                           errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
             except OSError as exc:
-                messagebox.showerror("Moonstem", str(exc))
+                messagebox.showerror("MoonStem", str(exc))
                 return
 
             def watch_editor():
@@ -208,7 +208,7 @@ def launch():
                 extra.append("--visualizer")
             run("video", "--project", path, *extra, *args)
 
-    button(left, "Import Suno project", ingest, True).pack(fill="x", pady=(13, 15))
+    button(left, "Import audio project", ingest, True).pack(fill="x", pady=(13, 15))
     ttk.Label(left, text="DAW preparation", style="Section.TLabel").pack(anchor="w")
     row = ttk.Frame(left)
     row.pack(fill="x", pady=6)
@@ -223,7 +223,7 @@ def launch():
     row.pack(fill="x", pady=5)
     button(row, "Visualizer studio", studio).pack(side="left", fill="x", expand=True, padx=(0, 5))
     button(row, "10 sec preview", lambda: export("--preview-seconds", "10")).pack(side="left", fill="x", expand=True)
-    button(left, "Render YouTube MP4", export, True).pack(fill="x", pady=(0, 8))
+    button(left, "Render MP4", export, True).pack(fill="x", pady=(0, 8))
 
     footer = ttk.Frame(layout)
     footer.pack(fill="x", pady=(8, 0))
@@ -265,7 +265,7 @@ def launch():
         nonlocal closing
         if closing:
             return
-        if process and not messagebox.askyesno("Moonstem", "Cancel the active task and close Moonstem?"):
+        if process and not messagebox.askyesno("MoonStem", "Cancel the active task and close MoonStem?"):
             return
         if process:
             closing = True

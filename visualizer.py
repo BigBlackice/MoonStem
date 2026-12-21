@@ -1,4 +1,4 @@
-"""Moonstem Visualizer — radial frequency-spectrum renderer."""
+"""MoonStem Visualizer — radial frequency-spectrum renderer."""
 import json, math, os, shutil, subprocess, threading, queue, time, tempfile
 from contextlib import suppress
 from dataclasses import dataclass, asdict
@@ -217,7 +217,7 @@ def gui(audio=None, art=None, preset=None):
     import tkinter as tk
     from tkinter import ttk,filedialog,colorchooser,messagebox
     from PIL import ImageTk
-    root=tk.Tk(); root.title('Moonstem Visualizer Studio'); root.geometry('1180x820'); root.minsize(890,650)
+    root=tk.Tk(); root.title('MoonStem Visualizer Studio'); root.geometry('1180x820'); root.minsize(890,650)
     root.configure(bg='#111523'); style=ttk.Style(root); style.theme_use('clam'); style.configure('.',background='#1b2030',foreground='#e6eaf7',fieldbackground='#252b3e',font=('Segoe UI',10)); style.configure('TButton',padding=6); style.configure('TFrame',background='#1b2030'); style.configure('TLabel',background='#1b2030'); style.configure('TCheckbutton',background='#1b2030'); style.configure('TScale',background='#1b2030'); style.configure('TCombobox',fieldbackground='#252b3e'); style.configure('Accent.TButton',background='#6379b8',foreground='white'); style.configure('Title.TLabel',font=('Segoe UI',17,'bold'))
     s=Settings(**json.loads(Path(preset).read_text(encoding='utf-8-sig'))) if preset else Settings(); state={'audio':None,'art':None,'analysis':None,'busy':False,'playing':False,'cancel':False,'closing':False,'bg':None,'photo':None,'last':0}; q=queue.Queue(); vars={}
     main=ttk.Frame(root,padding=12); main.pack(fill='both',expand=True)
@@ -238,7 +238,7 @@ def gui(audio=None, art=None, preset=None):
     root.bind_all('<MouseWheel>',scroll_settings)
     root.bind_all('<Button-4>',scroll_settings);root.bind_all('<Button-5>',scroll_settings)
     right=ttk.Frame(main,padding=12); right.pack(side='left',fill='both',expand=True)
-    ttk.Label(sidebar,text='Moonstem Visualizer',style='Title.TLabel').pack(anchor='w'); ttk.Label(sidebar,text='Circular spectrum studio').pack(anchor='w',pady=(0,12))
+    ttk.Label(sidebar,text='MoonStem Visualizer',style='Title.TLabel').pack(anchor='w'); ttk.Label(sidebar,text='Circular spectrum studio').pack(anchor='w',pady=(0,12))
     audio_label=ttk.Label(sidebar,text='No audio selected',wraplength=275); art_label=ttk.Label(sidebar,text='No artwork selected',wraplength=275)
     def pick_audio(path=None):
         p=str(path) if path else filedialog.askopenfilename(filetypes=[('Audio','*.mp3 *.wav *.flac *.m4a *.aac *.ogg *.opus'),('All files','*')]);

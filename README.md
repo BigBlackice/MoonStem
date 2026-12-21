@@ -1,6 +1,6 @@
-﻿# Moonstem
+﻿# MoonStem
 
-Local Suno stems → MIDI → DAW → YouTube video.
+Local audio stems → MIDI → DAW → MP4 video.
 
 ## Install
 
@@ -26,7 +26,7 @@ python moonstem.py -m video -i master.wav --art cover.png -o song.mp4 --visualiz
 ## DAW workflow
 
 1. Import a song using MIDI mode, then open its `daw/README.md` for the track list and estimated BPM.
-2. Import all tracks at time zero in Waveform Free or FL Studio. Check the transcriptions, replace instruments, arrange and mix.
+2. Import all tracks at time zero in your DAW. Check the transcriptions, replace instruments, arrange and mix.
 3. Export `master.wav` into the project folder. Use `python moonstem.py -m video --project projects/song --visualizer` to make `video/master.mp4` (1080p60 H.264/AAC).
 
 Source audio is preserved. Percussion stays as WAV by default. Edit `project.json` for BPM and stem settings. Completed project stages are cached, and regenerated MIDI preserves edited copies in `daw/preserved/`. Multiple project paths can follow `--project` for batch processing. Cancelled jobs can be resumed.
@@ -52,4 +52,4 @@ All builds accept the same `-m` flags and require FFmpeg on PATH. Compiled apps 
 
 Bundled templates, icons and models live in `assets/`. The Windows installer copies that folder into the installation directory; the AppImage includes it internally. Save custom presets inside your project folder or specify a JSON path with `--visualizer`.
 
-Basic Pitch's ONNX inference is bundled under its Apache 2.0 license in `vendor/basic_pitch`, with the model in `assets/models/basic_pitch`. Optional free instruments include [sfizz](https://sfz.tools/sfizz/) (BSD-2-Clause) and [VSCO 2 CE](https://versilian-studios.com/vsco-community/) (CC0).
+Basic Pitch's ONNX inference is bundled under its Apache 2.0 license in `vendor/basic_pitch`, with the model in `assets/models/basic_pitch`.
