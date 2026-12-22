@@ -82,7 +82,8 @@ def run_ffmpeg(args, cancel=lambda:False, capture=False):
         raise InterruptedError('Task cancelled')
     with tempfile.TemporaryFile() as errors:
         with subprocess.Popen([ffmpeg(), *args], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL, stderr=errors) as process:
+                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL, stderr=errors,
+                              creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0) as process:
             try:
                 while True:
                     if cancel():
@@ -109,6 +110,8 @@ def decode_mono(audio, sample_rate, cancel):
     samples = np.frombuffer(raw, dtype='<f4')
     if not len(samples):
         raise ValueError('Audio file contains no samples.')
+    if not np.isfinite(samples).all():
+        raise ValueError('Audio file contains invalid samples.')
     return samples
 
 
@@ -207,7 +210,9 @@ def render(audio,art,output,s:Settings,analysis=None,limit=None,progress=lambda 
         raise ValueError('Choose an output path different from your source files.')
     if cancel(): raise InterruptedError('Export cancelled')
     executable=ffmpeg()
+    stamp=file_stamp(audio)
     data,duration=analysis if analysis is not None else analyze(audio,s.fps,progress,s.smoothing,cancel)
+    if file_stamp(audio)!=stamp: raise ValueError('Audio changed during analysis. Export again.')
     if limit is not None: duration=min(duration,limit)
     count=min(len(data),math.ceil(duration*s.fps)); bg=background(art,s.width,s.height,s.fit)
     with tempfile.NamedTemporaryFile(dir=output.parent,suffix='.partial.mp4',delete=False) as partial:
@@ -215,8 +220,22 @@ def render(audio,art,output,s:Settings,analysis=None,limit=None,progress=lambda 
     cmd=[executable,'-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgb24','-s',f'{s.width}x{s.height}','-r',str(s.fps),'-i','-','-i',str(audio),'-map','0:v:0','-map','1:a:0','-c:v','libx264','-preset','veryfast','-crf','19','-pix_fmt','yuv420p','-c:a','aac','-b:a','320k','-movflags','+faststart','-t',f'{duration:.6f}',str(temp)]
     try:
         with tempfile.TemporaryFile() as errors:
-            p=subprocess.Popen(cmd,stdin=subprocess.PIPE,stderr=errors)
+            p=subprocess.Popen(cmd,stdin=subprocess.PIPE,stderr=errors,
+                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            finished = threading.Event()
+
+            def cancel_encoder():
+                # The frame writer can block while FFmpeg consumes its pipe.
+                while not finished.wait(.1):
+                    if cancel():
+                        with suppress(OSError):
+                            if p.poll() is None:
+                                p.kill()
+                        return
+
+            monitor = threading.Thread(target=cancel_encoder, daemon=True)
             try:
+                monitor.start()
                 for i in range(count):
                     if cancel(): raise InterruptedError('Export cancelled')
                     p.stdin.write(frame(bg,data[i],s,i/s.fps).tobytes())
@@ -228,14 +247,21 @@ def render(audio,art,output,s:Settings,analysis=None,limit=None,progress=lambda 
                 errors.seek(0); err=errors.read().decode(errors='replace')
                 if p.returncode: raise RuntimeError(err or f'FFmpeg exited {p.returncode}')
                 if cancel(): raise InterruptedError('Export cancelled')
+                if file_stamp(audio)!=stamp: raise ValueError('Audio changed during export. Export again.')
                 os.replace(temp,output); progress(1,'Export complete')
             except BaseException as exc:
                 if p.poll() is None: p.kill()
                 p.wait()
                 with suppress(OSError): p.stdin.close()
+                if cancel():
+                    raise InterruptedError('Export cancelled') from exc
                 if isinstance(exc, BrokenPipeError):
                     errors.seek(0); raise RuntimeError(errors.read().decode(errors='replace') or 'FFmpeg closed its input') from exc
                 raise
+            finally:
+                finished.set()
+                if monitor.ident is not None:
+                    monitor.join()
     finally:
         temp.unlink(missing_ok=True)
 
@@ -354,7 +380,11 @@ def build_studio(parent, audio=None, art=None, preset=None):
         a=state['analysis'] if state.get('analysis_fps')==current.fps and state.get('analysis_smoothing')==current.smoothing and state.get('analysis_stamp')==stamp else None
         state.update(busy=True,cancel=False,playing=False);update_buttons();progress['value']=0;status.set('Preparing export…')
         def worker():
-            try:render(audio,art,p,current,a,progress=lambda x,m:q.put(('progress',x,m)),cancel=lambda:state['cancel']);q.put(('done',p))
+            try:
+                cached_analysis = a if file_stamp(audio) == stamp else None
+                render(audio, art, p, current, cached_analysis,
+                       progress=lambda x,m:q.put(('progress',x,m)), cancel=lambda:state['cancel'])
+                q.put(('done',p))
             except InterruptedError:q.put(('cancelled',))
             except Exception as e:q.put(('error',str(e)))
         threading.Thread(target=worker,daemon=True).start()
@@ -401,7 +431,11 @@ def build_studio(parent, audio=None, art=None, preset=None):
     def update_buttons():
         eb.configure(state='normal' if state['analysis'] and not state['busy'] else 'disabled');ab.configure(state='disabled' if state['busy'] else 'normal');ib.configure(state='disabled' if state['busy'] else 'normal');load_button.configure(state='disabled' if state['busy'] else 'normal');fps_control.configure(state='disabled' if state['busy'] else 'readonly');cb.configure(state='normal' if state['busy'] and not state['cancel'] else 'disabled');pb.configure(state='normal' if state['analysis'] and not state['busy'] else 'disabled');pb.configure(text='Pause preview' if state['playing'] else 'Play preview')
         template_control.configure(state='disabled' if state['busy'] else 'readonly')
+    tick_timer = None
+
     def tick():
+        nonlocal tick_timer
+        tick_timer = None
         while not q.empty():
             m=q.get_nowait();kind=m[0]
             if state['closing'] and kind in ('analysis','done','error','cancelled'):
@@ -414,7 +448,13 @@ def build_studio(parent, audio=None, art=None, preset=None):
             elif kind=='cancelled':state['busy']=False;status.set('Task cancelled');update_buttons()
         if state['playing'] and state['analysis']:
             now=time.monotonic();t=scrub.get()+now-state['last'];state['last']=now;scrub.set(t%state['analysis'][1]);refresh()
-        root.after(45,tick)
+        tick_timer = root.after(45,tick)
+
+    def cancel_tick(event):
+        nonlocal tick_timer
+        if event.widget is root and tick_timer is not None:
+            root.after_cancel(tick_timer)
+            tick_timer = None
     update_buttons()
     if art:pick_art(art)
     if audio:pick_audio(audio)
@@ -424,7 +464,8 @@ def build_studio(parent, audio=None, art=None, preset=None):
         if state['busy']:
             cancel_job()
 
-    root.after(50, tick)
+    root.bind("<Destroy>", cancel_tick, add="+")
+    tick_timer = root.after(50, tick)
     return lambda: state['busy'], cancel_for_close
 
 
@@ -436,7 +477,10 @@ def render_static(audio, art, output, s, limit=None, cancel=lambda:False):
         raise ValueError('Choose an output path different from your source files.')
     # Older FFmpeg versions can encode extra video frames with -shortest alone.
     sample_rate = 24000
+    stamp = file_stamp(audio)
     duration = len(decode_mono(audio, sample_rate, cancel)) / sample_rate
+    if file_stamp(audio) != stamp:
+        raise ValueError('Audio changed during analysis. Export again.')
     if limit is not None:
         duration = min(duration, limit)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
@@ -450,4 +494,6 @@ def render_static(audio, art, output, s, limit=None, cancel=lambda:False):
                '-t', f'{duration:.6f}']
         run_ffmpeg([*cmd, str(movie)], cancel)
         if cancel(): raise InterruptedError('Export cancelled')
+        if file_stamp(audio) != stamp:
+            raise ValueError('Audio changed during export. Export again.')
         movie.replace(output)

@@ -1,0 +1,19 @@
+SCNet (MIT, copyright 2024 starrytong)
+Weinan Tong et al., SCNet: Sparse Compression Network for Music Source Separation,
+ICASSP 2024. https://arxiv.org/abs/2401.13276
+
+Original implementation: https://github.com/starrytong/SCNet
+Checkpoint distributed by: https://github.com/ZFTurbo/Music-Source-Separation-Training
+ONNX conversion and quantization: audiojs
+https://huggingface.co/audiojs/scnet/tree/e71bcdb42bce1d62b7fae25ba90fcbcf90f73f46
+scnet.int8.onnx SHA-256:
+98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845
+
+The author confirms MIT licensing of the pretrained weights and conversions:
+https://github.com/starrytong/SCNet/issues/35
+The model was trained using MUSDB18-HQ, whose dataset license has educational
+use restrictions. The application of those terms to trained weights is unresolved.
+
+Inference parameters reference:
+https://github.com/audiojs/neural/tree/main/packages/neural-separate
+See LICENSE for the model's MIT license.

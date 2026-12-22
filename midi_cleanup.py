@@ -88,11 +88,13 @@ def velocity_evidence(note: pretty_midi.Note) -> Evidence:
     return Evidence(note.velocity / 127)
 
 
-def harmonic_scores(notes: list, opts: dict, evidence: Callable) -> dict:
+def harmonic_scores(notes: list, opts: dict, evidence: Callable, cancel=lambda: False) -> dict:
     """Require close onsets, substantial overlap, and weaker harmonic energy."""
     scores = {}
     recent = []
-    for note in sorted(notes, key=lambda n: (n.start, n.pitch)):
+    for index, note in enumerate(sorted(notes, key=lambda n: (n.start, n.pitch))):
+        if index % 100 == 0 and cancel():
+            raise InterruptedError("MIDI cleanup cancelled")
         recent = [n for n in recent if note.start - n.start <= opts["harmonic_onset_ms"] / 1000]
         for other in recent:
             low, high = sorted((note, other), key=lambda n: n.pitch)
@@ -111,7 +113,7 @@ def select_melody(notes: list, opts: dict, evidence: Callable = velocity_evidenc
     weights = opts["melody_weights"]
     ordered = sorted(notes, key=lambda n: (n.end, n.start, n.pitch))
     ends = [n.end for n in ordered]
-    harmonics = harmonic_scores(ordered, opts, evidence)
+    harmonics = harmonic_scores(ordered, opts, evidence, cancel)
     scores, previous, prefix = [], [], []
     phrase_gap = opts["phrase_gap_ms"] / 1000
     for index, note in enumerate(ordered):
@@ -178,7 +180,9 @@ def clean_midi(midi: pretty_midi.PrettyMIDI, opts: dict, evidence: Callable = ve
             counts[key] += len(notes) - len(filtered)
             notes = filtered
         by_pitch = defaultdict(list)
-        for note in sorted(notes, key=lambda n: (n.start, -n.velocity, -n.end)):
+        for index, note in enumerate(sorted(notes, key=lambda n: (n.start, -n.velocity, -n.end))):
+            if index % 100 == 0 and cancel():
+                raise InterruptedError("MIDI cleanup cancelled")
             group = by_pitch[note.pitch]
             if group:
                 prior = group[-1]
@@ -209,11 +213,13 @@ def clean_midi(midi: pretty_midi.PrettyMIDI, opts: dict, evidence: Callable = ve
         counts["duration"] += len(notes) - len(filtered)
         notes = filtered
         if opts["suppress_harmonics"]:
-            artifacts = harmonic_scores(notes, opts, evidence)
+            artifacts = harmonic_scores(notes, opts, evidence, cancel)
             counts["harmonics"] += len(artifacts)
             notes = [n for n in notes if id(n) not in artifacts]
         if opts["correct_octave_errors"]:
-            for left, note, right in zip(notes, notes[1:], notes[2:]):
+            for index, (left, note, right) in enumerate(zip(notes, notes[1:], notes[2:])):
+                if index % 100 == 0 and cancel():
+                    raise InterruptedError("MIDI cleanup cancelled")
                 if left.end > note.start or note.end > right.start or abs(left.pitch - right.pitch) > 2:
                     continue
                 target = round((left.pitch + right.pitch) / 2)
@@ -236,7 +242,9 @@ def clean_midi(midi: pretty_midi.PrettyMIDI, opts: dict, evidence: Callable = ve
             keep = {id(n) for n in select_melody(notes, opts, evidence, cancel)}
         else:
             active, keep = [], set()
-            for note in notes:
+            for index, note in enumerate(notes):
+                if index % 100 == 0 and cancel():
+                    raise InterruptedError("MIDI cleanup cancelled")
                 active = [n for n in active if n.end > note.start]
                 active.append(note)
                 keep.add(id(note))

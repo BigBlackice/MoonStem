@@ -1,15 +1,18 @@
 """Desktop entry point for MoonStem's CLI workflow."""
 
+import logging
 import os
 import queue
 import subprocess
 import tempfile
 import threading
 import tkinter as tk
+from contextlib import suppress
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from moonstem import COMPILED_EXE, PROJECTS_DIR, ROOT, command_line, project_inputs, unique_project
+from moonstem import COMPILED_EXE, PROJECTS_DIR, ROOT, STEMS_DIR, command_line, project_inputs, unique_project
+from window_theme import follow_system_titlebar
 
 
 def configure_theme(root, title_size=23, button_padding=(10, 7)):
@@ -72,6 +75,7 @@ class StemChooser(simpledialog.Dialog):
         super().__init__(parent, title="Choose audio stems")
 
     def body(self, parent):
+        follow_system_titlebar(self)
         self.configure(background="#1b2130")
         parent.configure(background="#1b2130")
         ttk.Label(parent, text="Double-click folders to browse.").pack(anchor="w")
@@ -152,7 +156,16 @@ def launch(initial_project=None):
         DND_FILES = None
         root = tk.Tk()
     else:
-        root = TkinterDnD.Tk()
+        try:
+            root = TkinterDnD.Tk()
+        except RuntimeError as exc:
+            # TkDnD creates the Tk root before loading its native library.
+            # Keep that root usable on platforms without a working TkDnD build.
+            root = tk._default_root or tk.Tk()
+            DND_FILES = None
+            logging.getLogger("moonstem").warning("Drag and drop unavailable: %s", exc)
+    if os.name == "nt":
+        root.withdraw()
     root.title("MoonStem")
     root.geometry("1180x820")
     root.minsize(890, 650)
@@ -164,17 +177,24 @@ def launch(initial_project=None):
     tabs = ttk.Notebook(layout)
     tabs.pack(fill="both", expand=True)
     midi_tab = ttk.Frame(tabs, padding=16)
+    stem_tab = ttk.Frame(tabs, padding=16)
     visual_tab = ttk.Frame(tabs)
     tabs.add(midi_tab, text="MIDI preparation")
+    tabs.add(stem_tab, text="Stem preparation")
     tabs.add(visual_tab, text="Visualizer")
 
     studio_busy, close_studio = build_studio(visual_tab)
-    work = ttk.Frame(midi_tab)
-    work.pack(fill="both", expand=True)
-    left = ttk.Frame(work, padding=(0, 0, 16, 0))
-    left.pack(side="left", fill="both", expand=True)
-    right = ttk.Frame(work)
-    right.pack(side="right", fill="both", expand=True)
+    def columns(tab):
+        work = ttk.Frame(tab)
+        work.pack(fill="both", expand=True)
+        left = ttk.Frame(work, padding=(0, 0, 16, 0))
+        left.pack(side="left", fill="both", expand=True)
+        right = ttk.Frame(work)
+        right.pack(side="right", fill="both", expand=True)
+        return left, right
+
+    left, right = columns(midi_tab)
+    stem_left, stem_right = columns(stem_tab)
 
     automatic_parent = None if initial_project else PROJECTS_DIR
     automatic_path = automatic_parent
@@ -184,9 +204,17 @@ def launch(initial_project=None):
     no_melody = tk.BooleanVar(value=False)
     project_hint = tk.StringVar()
     status = tk.StringVar(value="Choose stems or a project.")
+    stem_parent = stem_path = STEMS_DIR
+    stem_folder = tk.StringVar(value=str(stem_path))
+    audio_source = tk.StringVar()
+    send_to_midi = tk.BooleanVar(value=True)
+    stem_status = tk.StringVar(value="Choose audio.")
     events = queue.Queue()
     process = None
     task_dir = None
+    job_output = None
+    job_reserved = None
+    poll_timer = None
     closing = False
     loaded_project = None
     selection_error = False
@@ -219,11 +247,18 @@ def launch(initial_project=None):
             stems.set(path)
 
     def auto_name(*_):
-        if process is not None or not automatic_parent or project.get() != str(automatic_path) or loaded_project or not stems.get().strip():
+        if process is not None or loaded_project or not stems.get().strip() or not project.get().strip():
+            return
+        path = Path(project.get().strip()).expanduser()
+        if path in (PROJECTS_DIR, automatic_parent):
+            parent = path
+        elif automatic_parent and path == automatic_path:
+            parent = automatic_parent
+        else:
             return
         source = Path(stems.get().strip()).expanduser()
         if source.is_dir() or (source.is_file() and source.suffix.lower() == ".zip"):
-            generate_project(automatic_parent, source.name if source.is_dir() else source.stem)
+            generate_project(parent, source.name if source.is_dir() else source.stem)
 
     def field(parent, title, variable, chooser):
         ttk.Label(parent, text=title).pack(anchor="w", pady=(8, 2))
@@ -241,7 +276,7 @@ def launch(initial_project=None):
     drop_area = ttk.Frame(left, style="Drop.TFrame", padding=(9, 5, 9, 8))
     drop_area.pack(fill="x", pady=(0, 6))
     stem_controls = field(drop_area, "Audio stems (ZIP or folder)", stems, choose_stems)
-    drop_hint = "Drop ZIP here." if DND_FILES is not None else "Install dependencies for ZIP drops."
+    drop_hint = "Drop ZIP here." if DND_FILES is not None else "Browse for ZIP or folder."
     ttk.Label(drop_area, text=drop_hint).pack(anchor="w", pady=(4, 0))
 
     if DND_FILES is not None:
@@ -256,31 +291,36 @@ def launch(initial_project=None):
                     return "copy"
             return "refuse_drop"
 
-        def register_drop(widget):
+        def register_drop(widget, handler):
             widget.drop_target_register(DND_FILES)
-            widget.dnd_bind("<<Drop>>", drop_zip)
+            widget.dnd_bind("<<Drop>>", handler)
             for child in widget.winfo_children():
-                register_drop(child)
+                register_drop(child, handler)
 
-        register_drop(drop_area)
+        register_drop(drop_area, drop_zip)
 
-    ttk.Label(right, text="Activity", style="Section.TLabel").pack(anchor="w")
-    log = tk.Text(right, wrap="word", bg="#101521", fg="#c5d6ff", insertbackground="white",
-                  selectbackground="#5269a1", selectforeground="white", relief="flat",
-                  font=("Consolas", 10), width=47, padx=10, pady=10, state="disabled")
-    scrollbar = ttk.Scrollbar(right, orient="vertical", command=log.yview)
-    log.configure(yscrollcommand=scrollbar.set)
-    scrollbar.pack(side="right", fill="y", pady=6)
-    log.pack(side="left", fill="both", expand=True, pady=6)
+    def activity(parent):
+        ttk.Label(parent, text="Activity", style="Section.TLabel").pack(anchor="w")
+        log = tk.Text(parent, wrap="word", bg="#101521", fg="#c5d6ff", insertbackground="white",
+                      selectbackground="#5269a1", selectforeground="white", relief="flat",
+                      font=("Consolas", 10), width=47, padx=10, pady=10, state="disabled")
+        scrollbar = ttk.Scrollbar(parent, orient="vertical", command=log.yview)
+        log.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y", pady=6)
+        log.pack(side="left", fill="both", expand=True, pady=6)
+        return log
+
+    midi_log = activity(right)
+    stem_log = activity(stem_right)
 
     def append(message):
+        log = stem_log if job_output is not None else midi_log
         log.configure(state="normal")
         log.insert("end", message)
         log.see("end")
         log.configure(state="disabled")
 
     def prepare():
-        nonlocal process, task_dir
         if closing or process is not None:
             return
         if not project.get().strip():
@@ -288,6 +328,7 @@ def launch(initial_project=None):
             return
         path = Path(project.get().strip()).expanduser().resolve()
         source = None
+        reserved = None
         if loaded_project is None:
             source = Path(stems.get().strip()).expanduser()
             if not stems.get().strip() or not (source.is_dir() or (source.is_file() and source.suffix.lower() == ".zip")):
@@ -303,6 +344,7 @@ def launch(initial_project=None):
                     while True:
                         try:
                             path.mkdir()
+                            reserved = path
                             break
                         except FileExistsError:
                             generate_project(automatic_parent, source.name if source.is_dir() else source.stem)
@@ -316,23 +358,34 @@ def launch(initial_project=None):
         if no_cleanup.get():
             args.append("--no-cleanup")
         args.append("--no-melody" if no_melody.get() else "--extract-melody")
-        task_dir = tempfile.TemporaryDirectory(prefix="moonstem-job-")
-        cancel_path = Path(task_dir.name) / "cancel"
+        start_job(args, reserved=reserved)
+
+    def start_job(args, output=None, reserved=None):
+        nonlocal process, task_dir, job_output, job_reserved
         try:
+            task_dir = tempfile.TemporaryDirectory(prefix="moonstem-job-")
+            cancel_path = Path(task_dir.name) / "cancel"
             process = subprocess.Popen(command_line(*args), cwd=working_dir, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                        errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8",
                                                              "MOONSTEM_CANCEL_FILE": str(cancel_path)},
                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         except OSError as exc:
-            task_dir.cleanup()
-            task_dir = None
+            if task_dir is not None:
+                task_dir.cleanup()
+                task_dir = None
+            if reserved is not None:
+                with suppress(OSError):
+                    reserved.rmdir()
             messagebox.showerror("MoonStem", str(exc), parent=root)
             return
-        append("\nPrepare MIDI\n")
-        status.set("Preparing MIDI...")
+        job_output = output
+        job_reserved = reserved
+        append("\nPrepare stems\n" if output is not None else "\nPrepare MIDI\n")
+        current_status = stem_status if output is not None else status
+        current_status.set("Preparing stems..." if output is not None else "Preparing MIDI...")
         update_controls()
-        cancel.configure(state="normal")
+        (stem_cancel if output is not None else cancel).configure(state="normal")
         job = process
 
         def watch():
@@ -352,6 +405,81 @@ def launch(initial_project=None):
     melody_checkbox = ttk.Checkbutton(midi_options, text="don't extract melody", variable=no_melody)
     melody_checkbox.pack(side="left")
 
+    def auto_stem_name(*_):
+        nonlocal stem_path
+        if process is not None or stem_folder.get() != str(stem_path):
+            return
+        source = Path(audio_source.get().strip()).expanduser()
+        if source.is_file() and source.suffix.lower() in (".wav", ".mp3"):
+            stem_path = unique_project(stem_parent, source.stem)
+            stem_folder.set(str(stem_path))
+
+    def choose_stem_folder():
+        nonlocal stem_parent, stem_path
+        current = Path(stem_folder.get()).expanduser()
+        initial = current if current.is_dir() else current.parent
+        path = filedialog.askdirectory(parent=root, title="Choose stem parent folder",
+                                       initialdir=str(initial if initial.is_dir() else Path.home()))
+        if path:
+            stem_parent = stem_path = Path(path).resolve()
+            stem_folder.set(str(stem_path))
+            auto_stem_name()
+
+    def choose_audio():
+        path = filedialog.askopenfilename(parent=root, title="Choose audio",
+                                          filetypes=[("Audio", "*.wav *.mp3 *.WAV *.MP3"), ("All files", "*")])
+        if path:
+            audio_source.set(path)
+
+    def prepare_stems():
+        nonlocal stem_parent, stem_path
+        if closing or process is not None:
+            return
+        source = Path(audio_source.get().strip()).expanduser()
+        if not source.is_file() or source.suffix.lower() not in (".wav", ".mp3"):
+            messagebox.showinfo("MoonStem", "Choose a WAV or MP3 file.", parent=root)
+            return
+        if not stem_folder.get().strip():
+            messagebox.showinfo("MoonStem", "Choose a stem folder.", parent=root)
+            return
+        if stem_folder.get() == str(stem_path):
+            stem_path = unique_project(stem_parent, source.stem)
+            stem_folder.set(str(stem_path))
+        output = Path(stem_folder.get().strip()).expanduser().resolve()
+        if output == STEMS_DIR or output.is_dir():
+            stem_parent = output
+            stem_path = unique_project(stem_parent, source.stem)
+            stem_folder.set(str(stem_path))
+            output = stem_path
+        start_job(["--stems", "--input", source.resolve(), "--output", output], output)
+
+    ttk.Label(stem_left, text="Stems", style="Section.TLabel").pack(anchor="w")
+    output_controls = field(stem_left, "Stem folder", stem_folder, choose_stem_folder)
+    ttk.Label(stem_left, text="Auto-named from audio. Browse for parent.").pack(anchor="w", pady=(4, 9))
+    audio_drop = ttk.Frame(stem_left, style="Drop.TFrame", padding=(9, 5, 9, 8))
+    audio_drop.pack(fill="x", pady=(0, 6))
+    audio_controls = field(audio_drop, "Audio (WAV or MP3)", audio_source, choose_audio)
+    ttk.Label(audio_drop, text="Drop audio here." if DND_FILES is not None else "Browse for audio.").pack(anchor="w", pady=(4, 0))
+    if DND_FILES is not None:
+        def drop_audio(event):
+            if process is not None or closing:
+                return "refuse_drop"
+            paths = root.tk.splitlist(event.data)
+            if len(paths) == 1:
+                path = Path(paths[0])
+                if path.is_file() and path.suffix.lower() in (".wav", ".mp3"):
+                    audio_source.set(str(path.resolve()))
+                    return "copy"
+            return "refuse_drop"
+
+        register_drop(audio_drop, drop_audio)
+
+    stem_button = ttk.Button(stem_left, text="Prepare stems", command=prepare_stems,
+                             style="Accent.TButton", padding=(12, 14))
+    stem_button.pack(fill="x", pady=(18, 8))
+    send_checkbox = ttk.Checkbutton(stem_left, text="Send stems to MIDI", variable=send_to_midi)
+    send_checkbox.pack(anchor="w")
+
     def update_controls():
         busy = process is not None
         for widget in project_controls:
@@ -362,6 +490,8 @@ def launch(initial_project=None):
         prepare_button.configure(state="disabled" if busy or selection_error else "normal")
         for checkbox in (cleanup_checkbox, melody_checkbox):
             checkbox.configure(state="disabled" if busy else "normal")
+        for widget in (*output_controls, *audio_controls, stem_button):
+            widget.configure(state="disabled" if busy else "normal")
 
     def load_selected_project(*_):
         nonlocal loaded_project, selection_error
@@ -388,21 +518,27 @@ def launch(initial_project=None):
             status.set("Choose stems or a project.")
         update_controls()
 
-    footer = ttk.Frame(midi_tab)
-    footer.pack(fill="x", pady=(8, 0))
-    ttk.Label(footer, textvariable=status, wraplength=650).pack(side="left")
-
     def cancel_task():
         if process and task_dir and process.poll() is None:
             (Path(task_dir.name) / "cancel").touch()
-            status.set("Cancelling task...")
-            cancel.configure(state="disabled")
+            current_status = stem_status if job_output is not None else status
+            current_status.set("Cancelling task...")
+            (stem_cancel if job_output is not None else cancel).configure(state="disabled")
 
-    cancel = ttk.Button(footer, text="Cancel task", state="disabled", command=cancel_task)
-    cancel.pack(side="right")
+    def footer(tab, current_status):
+        row = ttk.Frame(tab)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, textvariable=current_status, wraplength=650).pack(side="left")
+        button = ttk.Button(row, text="Cancel task", state="disabled", command=cancel_task)
+        button.pack(side="right")
+        return button
+
+    cancel = footer(midi_tab, status)
+    stem_cancel = footer(stem_tab, stem_status)
 
     def poll():
-        nonlocal process, task_dir
+        nonlocal process, task_dir, job_output, job_reserved, poll_timer
+        poll_timer = None
         while not events.empty():
             kind, value = events.get_nowait()
             if kind == "text":
@@ -413,19 +549,40 @@ def launch(initial_project=None):
                 if task_dir:
                     task_dir.cleanup()
                     task_dir = None
+                if value != 0 and job_reserved is not None:
+                    with suppress(OSError):
+                        job_reserved.rmdir()
+                job_reserved = None
                 if not closing:
-                    load_selected_project()  # Import may have completed even if transcription failed.
-                    if was_cancelled and value != 0:
-                        status.set("Task cancelled.")
-                    elif value == 0:
-                        status.set("MIDI ready in midi/.")
+                    output = job_output
+                    current_status = stem_status if output is not None else status
+                    if output is None:
+                        load_selected_project()  # Import may have completed even if transcription failed.
                     else:
-                        status.set(f"Failed (exit {value}). See activity.")
-                    cancel.configure(state="disabled")
+                        update_controls()
+                    if was_cancelled and value != 0:
+                        current_status.set("Task cancelled.")
+                    elif value == 0:
+                        current_status.set("Stems ready." if output is not None else "MIDI ready in midi/.")
+                        if output is not None and send_to_midi.get():
+                            if loaded_project or selection_error or not project.get().strip() or project.get() == str(automatic_path):
+                                generate_project(automatic_parent or PROJECTS_DIR, output.name)
+                            stems.set(str(output))
+                            tabs.select(midi_tab)
+                    else:
+                        current_status.set(f"Failed (exit {value}). See activity.")
+                    (stem_cancel if output is not None else cancel).configure(state="disabled")
+                job_output = None
         if closing and process is None and not studio_busy():
             root.destroy()
             return
-        root.after(100, poll)
+        poll_timer = root.after(100, poll)
+
+    def cancel_poll(event):
+        nonlocal poll_timer
+        if event.widget is root and poll_timer is not None:
+            root.after_cancel(poll_timer)
+            poll_timer = None
 
     def close():
         nonlocal closing
@@ -441,8 +598,13 @@ def launch(initial_project=None):
             root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close)
+    root.bind("<Destroy>", cancel_poll, add="+")
     project.trace_add("write", load_selected_project)
     stems.trace_add("write", auto_name)
+    audio_source.trace_add("write", auto_stem_name)
     load_selected_project()
-    root.after(100, poll)
+    follow_system_titlebar(root)
+    if os.name == "nt":
+        root.deiconify()
+    poll_timer = root.after(100, poll)
     root.mainloop()

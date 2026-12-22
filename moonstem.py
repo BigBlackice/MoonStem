@@ -1,4 +1,4 @@
-"""MoonStem: a local audio stem-to-MIDI and video production workflow."""
+"""MoonStem: local stem separation, MIDI preparation and video production."""
 
 # Nuitka 4.4.3 discovers TkDnD's Tcl 8 directories. Include the Tcl 9 variants
 # when compiling with a Tcl 9 Python distribution.
@@ -45,6 +45,7 @@ try:
 except NameError:
     COMPILED_EXE = None
 PROJECTS_DIR = Path.home() / "MoonStem" / "projects"
+STEMS_DIR = PROJECTS_DIR.parent / "stems"
 LOG = logging.getLogger("moonstem")
 PROGRAMS = {
     "piano": 0, "keys": 4, "organ": 19, "guitar": 24, "bass": 33,
@@ -162,7 +163,7 @@ def project_inputs(project):
     stems = config["stems"]
     if not isinstance(stems, list) or not stems:
         raise ValueError("Project contains no imported stems.")
-    if not isinstance(config.get("transcription"), dict):
+    if not isinstance(config.get("transcription", {}), dict):
         raise ValueError("Invalid MoonStem project transcription settings.")
     source = config.get("stem_source")
     if not source:
@@ -595,6 +596,8 @@ def transcribe_stems(project: Path, audio_paths, *, profile: str | None = None, 
     for stem in stems:
         if not isinstance(stem, dict) or not isinstance(stem.get("id"), str) or not re.fullmatch(r"[a-z0-9-]+", stem["id"]):
             raise ValueError("Invalid stem ID in project.json.")
+        if stem["id"] in {"combined", "melody"}:
+            raise ValueError(f"Reserved MIDI filename cannot be used as a stem ID: {stem['id']}")
         if stem["id"] in ids:
             raise ValueError(f"Duplicate stem ID: {stem['id']}")
         ids.add(stem["id"])
@@ -769,7 +772,9 @@ def transcribe_stems(project: Path, audio_paths, *, profile: str | None = None, 
                           not (no_cache or force_transcription))
     except ChannelExhaustionError as exc:
         combined_error = str(exc)
-        LOG.error("Combined MIDI was not updated: %s", exc)
+        remove_cached_midi(project, generated_file(project, "midi/combined.mid"),
+                           generated_file(project, ".cache/_combined.json"))
+        LOG.error("Combined MIDI unavailable: %s", exc)
     melody_enabled = bool(melodies) or (not included and (compare or extract_melody is not False))
     melody_error = None
     if melody_enabled:
@@ -781,7 +786,9 @@ def transcribe_stems(project: Path, audio_paths, *, profile: str | None = None, 
                               not (no_cache or force_transcription))
         except ChannelExhaustionError as exc:
             melody_error = str(exc)
-            LOG.error("Combined melody was not updated: %s", exc)
+            remove_cached_midi(project, generated_file(project, "midi/melody.mid"),
+                               generated_file(project, ".cache/_melody.json"))
+            LOG.error("Combined melody unavailable: %s", exc)
     else:
         remove_cached_midi(project, generated_file(project, "midi/melody.mid"), generated_file(project, ".cache/_melody.json"))
     enabled = {name for name, _ in included}
@@ -833,7 +840,7 @@ def resolve_template(value, project=None):
         if project and (project / "visualizer.json").is_file():
             return project_file(project, "visualizer.json")
         return DEFAULT_PRESET
-    path = Path(value)
+    path = Path(value).expanduser()
     if path.is_file():
         return path.resolve()
     if path.parent == Path(".") and path.suffix.lower() in ("", ".json"):
@@ -978,12 +985,13 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("-m", "--midi", dest="mode", action="store_const", const="midi", help="Prepare MIDI in the current directory (or --project) without opening the GUI")
     modes.add_argument("-v", "--video", dest="mode", action="store_const", const="video", help="Export video in the current directory (or --project) without opening the GUI")
+    modes.add_argument("--stems", dest="mode", action="store_const", const="stems", help="Separate WAV or MP3 audio into four stems without opening the GUI")
     parser.set_defaults(mode="gui")
-    parser.add_argument("-i", "--input", type=Path, help="WAV/ZIP/stem folder for MIDI, or audio file for video")
+    parser.add_argument("-i", "--input", type=Path, help="WAV/ZIP/stem folder for MIDI, WAV/MP3 for stems, or audio for video")
     parser.add_argument("--project", type=Path, nargs="+", help="Project folder(s), or new MIDI project destination")
     parser.add_argument("--mix", type=Path, help="Optional original mix for MIDI tempo/key estimation; stems are combined automatically if omitted")
     parser.add_argument("--art", type=Path, help="Optional cover artwork")
-    parser.add_argument("-o", "--output", type=Path, help="MP4 or PNG output path (video mode)")
+    parser.add_argument("-o", "--output", type=Path, help="Stem destination folder, MP4 or PNG output path")
     parser.add_argument("--visualizer", nargs="?", const=True, metavar="TEMPLATE", help="Enable the visualizer, optionally select a template name or JSON path")
     preview = parser.add_mutually_exclusive_group()
     preview.add_argument("--preview-seconds", type=float, help="Render a short test clip")
@@ -1032,7 +1040,11 @@ def main(argv=None):
             parser.error("--compare generates a melody; omit --no-melody")
         if args.at is not None and (args.mode != "video" or not args.still):
             parser.error("--at requires --video --still")
-        projects = [path.resolve() for path in args.project or []]
+        for option in ("input", "mix", "art", "output", "profile_dir", "soundfont"):
+            path = getattr(args, option)
+            if path is not None:
+                setattr(args, option, path.expanduser())
+        projects = [path.expanduser().resolve() for path in args.project or []]
         preview_overrides = {}
         if args.preview_only or args.render_preview or args.render_individual:
             preview_overrides["enabled"] = True
@@ -1051,6 +1063,18 @@ def main(argv=None):
             if len(projects) > 1:
                 parser.error("GUI mode accepts one project folder.")
             launch_gui(projects[0] if projects else None)
+            return 0
+        if args.mode == "stems":
+            if not args.input:
+                parser.error("--stems requires --input")
+            if projects or args.mix or args.art or args.visualizer is not None or args.preview_seconds is not None or args.still or args.import_only or args.analyze_only:
+                parser.error("--stems accepts audio input and an optional output folder.")
+            from stem_separator import separate
+            source = args.input.expanduser().resolve()
+            output = args.output.expanduser().resolve() if args.output else unique_project(Path.cwd(), source.stem + "-stems")
+            if output.parent == STEMS_DIR:
+                STEMS_DIR.mkdir(parents=True, exist_ok=True)
+            separate(source, output, ASSETS_DIR / "models" / "scnet" / "scnet.int8.onnx", check_cancelled)
             return 0
         if args.mode == "midi":
             if args.output or args.visualizer is not None or args.preview_seconds is not None or args.still:

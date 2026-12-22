@@ -4,9 +4,9 @@
 
 [Setup]
 AppId=Moonstem.Moonstem
-AppName=Moonstem
+AppName=MoonStem
 AppVersion={#AppVersion}
-AppPublisher=Moonstem
+AppPublisher=MoonStem
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DefaultDirName={autopf}\Moonstem
@@ -26,7 +26,7 @@ WizardStyle=modern
 Source: "build\moonstem.dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{commonprograms}\Moonstem"; Filename: "{app}\moonstem.exe"; WorkingDir: "{app}"
+Name: "{commonprograms}\MoonStem"; Filename: "{app}\moonstem.exe"; WorkingDir: "{app}"
 
 [Code]
 const
@@ -99,12 +99,12 @@ begin
 
   { Record ownership so uninstall leaves a pre-existing PATH entry alone. }
   if not RegWriteStringValue(HKLM, InstallerKey, 'OwnedPath', Folder) then
-    RaiseException('Could not record the Moonstem PATH entry.');
+    RaiseException('Could not record the MoonStem PATH entry.');
 
   if not RegWriteExpandStringValue(HKLM, EnvironmentKey, 'Path', PathValue + Folder) then
   begin
     RegDeleteValue(HKLM, InstallerKey, 'OwnedPath');
-    RaiseException('Could not add Moonstem to the system PATH.');
+    RaiseException('Could not add MoonStem to the system PATH.');
   end;
 end;
 
@@ -124,7 +124,7 @@ begin
   begin
     Delete(PathValue, First, Count);
     if not RegWriteExpandStringValue(HKLM, EnvironmentKey, 'Path', PathValue) then
-      RaiseException('Could not remove Moonstem from the system PATH.');
+      RaiseException('Could not remove MoonStem from the system PATH.');
   end;
   RegDeleteValue(HKLM, InstallerKey, 'OwnedPath');
   RegDeleteKeyIfEmpty(HKLM, InstallerKey);
