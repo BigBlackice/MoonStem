@@ -75,6 +75,27 @@ def command_line(*args):
     return [sys.executable, "-u", str(ROOT / "moonstem.py"), *map(str, args)]
 
 
+def detach_private_console():
+    """Close the console created for a Windows GUI launch from Explorer."""
+    if os.name != "nt" or COMPILED_EXE is None:
+        return
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    processes = (wintypes.DWORD * 2)()
+    # A terminal launch shares its console with the shell. Only detach a
+    # console which belongs exclusively to this application.
+    if kernel32.GetConsoleProcessList(processes, len(processes)) != 1 or processes[0] != os.getpid():
+        return
+    console_streams = [name for name in ("stdin", "stdout", "stderr")
+                       if getattr(sys, name) is not None and getattr(sys, name).isatty()]
+    if kernel32.FreeConsole():
+        for name in console_streams:
+            setattr(sys, name, open(os.devnull, "r" if name == "stdin" else "w", encoding="utf-8"))
+
+
 def cancelled():
     path = os.environ.get("MOONSTEM_CANCEL_FILE")
     return bool(path and Path(path).exists())
@@ -1019,6 +1040,8 @@ def main(argv=None):
     parser.add_argument("--preview-gain", type=float, help="FluidSynth master gain (default: 0.2)")
     parser.add_argument("--verbose", action="store_true", help="Enable detailed logging")
     args = parser.parse_args(argv)
+    if args.mode == "gui":
+        detach_private_console()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     LOG.setLevel(logging.DEBUG if args.verbose else logging.INFO)
     temporary_project = None

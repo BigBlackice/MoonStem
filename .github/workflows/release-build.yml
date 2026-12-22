@@ -60,6 +60,8 @@ jobs:
             installer_options+=(--linux-create-installer --linux-installer-output=moonstem-linux-x64.AppImage
               --product-name=MoonStem --company-name=MoonStem "--product-version=$version"
               --linux-app-icon=assets/icons/moonstem.png)
+          elif [[ "$RUNNER_OS" == "Windows" ]]; then
+            installer_options+=(--windows-icon-from-ico=assets/icons/moonstem.ico)
           fi
           python -m nuitka --mode=standalone --assume-yes-for-downloads \
             --no-deployment-flag=self-execution \

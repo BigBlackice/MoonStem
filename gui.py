@@ -11,7 +11,7 @@ from contextlib import suppress
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from moonstem import COMPILED_EXE, PROJECTS_DIR, ROOT, STEMS_DIR, command_line, project_inputs, unique_project
+from moonstem import ASSETS_DIR, COMPILED_EXE, PROJECTS_DIR, ROOT, STEMS_DIR, command_line, project_inputs, unique_project
 from window_theme import follow_system_titlebar
 
 
@@ -167,6 +167,9 @@ def launch(initial_project=None):
     if os.name == "nt":
         root.withdraw()
     root.title("MoonStem")
+    if os.name == "nt":
+        with suppress(tk.TclError):
+            root.iconbitmap(default=str(ASSETS_DIR / "icons" / "moonstem.ico"))
     root.geometry("1180x820")
     root.minsize(890, 650)
     configure_theme(root)
@@ -365,7 +368,7 @@ def launch(initial_project=None):
         try:
             task_dir = tempfile.TemporaryDirectory(prefix="moonstem-job-")
             cancel_path = Path(task_dir.name) / "cancel"
-            process = subprocess.Popen(command_line(*args), cwd=working_dir, stdout=subprocess.PIPE,
+            process = subprocess.Popen(command_line(*args), cwd=working_dir, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                        errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8",
                                                              "MOONSTEM_CANCEL_FILE": str(cancel_path)},

@@ -14,6 +14,7 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ChangesEnvironment=yes
+SetupIconFile=assets\icons\moonstem.ico
 UninstallDisplayIcon={app}\moonstem.exe
 SourceDir={#SourcePath}..\..
 OutputDir=build
@@ -26,7 +27,7 @@ WizardStyle=modern
 Source: "build\moonstem.dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{commonprograms}\MoonStem"; Filename: "{app}\moonstem.exe"; WorkingDir: "{app}"
+Name: "{commonprograms}\MoonStem"; Filename: "{app}\moonstem.exe"; WorkingDir: "{app}"; IconFilename: "{app}\moonstem.exe"
 
 [Code]
 const
