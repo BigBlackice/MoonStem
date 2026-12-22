@@ -1,6 +1,7 @@
 ﻿# MoonStem
 
 Audio separation, stem-to-MIDI transcription, and MP4 export with artwork and a visualizer.
+
 <br>![MoonStem UI demonstration](assets/moonstem.gif)
 
 ## Install
