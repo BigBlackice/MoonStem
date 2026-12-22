@@ -47,4 +47,8 @@ See the [instrument profiles and FluidSynth previews](assets/profiles/README.md)
 
 GitHub Releases build Windows installer, portable ZIP and Linux AppImage packages, with a GUI launch smoke check per platform.
 
+## License
+
+MoonStem is licensed under the [MIT License](LICENSE).
+
 Basic Pitch's ONNX inference is bundled under Apache 2.0 in `vendor/basic_pitch`. SCNet's bundled ONNX model is MIT licensed, with [attribution](assets/models/scnet/NOTICE.txt).

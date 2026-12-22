@@ -71,6 +71,7 @@ jobs:
             --include-data-dir=assets=assets \
             --include-data-files=vendor/basic_pitch/LICENSE=vendor/basic_pitch/LICENSE \
             --include-data-files=vendor/basic_pitch/NOTICE=vendor/basic_pitch/NOTICE \
+            --include-data-files=LICENSE=LICENSE \
             --include-data-files=README.md=README.md \
             moonstem.py
 
