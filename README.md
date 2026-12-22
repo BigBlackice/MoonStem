@@ -1,12 +1,14 @@
-# MoonStem
+﻿# MoonStem
 
-Local audio separation, stem-to-MIDI transcription, and MP4 export with artwork and a visualizer.
+Audio separation, stem-to-MIDI transcription, and MP4 export with artwork and a visualizer.
 
 ## Install
 
 - **Windows** — run the installer (adds MoonStem to PATH) or extract the portable ZIP and run `moonstem.exe`.
 - **Linux** — make the AppImage executable and launch it. If FUSE is unavailable, use `--appimage-extract-and-run`.
 - **Python** — Python 3.11+ with Tcl/Tk.
+
+Tested on Windows with Python 3.14.8. Linux functionality has not been tested.
 
 ```sh
 pip install -r requirements.txt
