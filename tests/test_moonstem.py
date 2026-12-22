@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pretty_midi
+import soundfile
 from PIL import Image
 
 import moonstem
@@ -25,7 +26,7 @@ def run_mode(args):
     if not executable:
         return moonstem.main(args)
     with tempfile.TemporaryDirectory() as working_dir:
-        return subprocess.run([str(Path(executable).resolve()), *args], cwd=working_dir).returncode
+        return subprocess.run([str(Path(executable).resolve()), *args], cwd=working_dir, timeout=300).returncode
 
 
 def write_wave(path, samples, rate=22050):
@@ -37,6 +38,163 @@ def write_wave(path, samples, rate=22050):
 
 
 class MoonstemTest(unittest.TestCase):
+    def test_launch_modes(self):
+        with patch.object(moonstem, "launch_gui") as launch:
+            self.assertEqual(moonstem.main([]), 0)
+            launch.assert_called_once_with(None)
+            launch.reset_mock()
+            for args in (["--midi", "--video"], ["-m", "midi"], ["--input", "stems.zip"]):
+                with self.assertRaises(SystemExit) as exc:
+                    moonstem.main(args)
+                self.assertEqual(exc.exception.code, 2)
+            launch.assert_not_called()
+
+    def test_standalone_outputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "piano.wav"
+            write_wave(source, .25 * np.sin(2 * np.pi * 440 * np.arange(22050) / 22050))
+            output = root / "output"
+            output.mkdir()
+            self.assertEqual(moonstem.unique_project(root, "Output"), root / "output-2")
+            executable = os.environ.get("MOONSTEM_EXE")
+            command = [str(Path(executable).resolve())] if executable else moonstem.command_line()
+            self.assertEqual(subprocess.run([*command, "-m", "-i", str(source)], cwd=output, timeout=300).returncode, 0)
+            self.assertTrue((output / "combined.mid").is_file())
+            self.assertTrue((output / "01-piano.mid").is_file())
+            self.assertFalse((output / "01-piano-raw.mid").exists())
+            self.assertTrue((output / "melody.mid").is_file())
+            self.assertTrue((output / "01-piano-melody.mid").is_file())
+            self.assertFalse(any(path.is_dir() for path in output.iterdir()))
+            self.assertEqual(subprocess.run([*command, "-v", "-i", str(source), "--still"], cwd=output, timeout=300).returncode, 0)
+            self.assertTrue((output / "piano-preview.png").is_file())
+            self.assertFalse((root / "piano-preview.png").exists())
+
+    def test_project_resume(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            audio = root / "piano.wav"
+            write_wave(audio, np.zeros(22050))
+            art = root / "art.png"
+            Image.new("RGB", (8, 8), "blue").save(art)
+            project = root / "song"
+            self.assertEqual(run_mode(["--midi", "--import-only", "--project", str(project),
+                                       "--input", str(audio), "--art", str(art)]), 0)
+            config = moonstem.project_config(project)
+            self.assertEqual(config["moonstem_project"], 1)
+            values, count = moonstem.project_inputs(project)
+            self.assertEqual(count, 1)
+            self.assertEqual(Path(values["mix"]), audio)
+            self.assertEqual(Path(values["stems"]), audio)
+            self.assertEqual(Path(values["art"]), art)
+            self.assertFalse(list(project.rglob("*.wav")))
+            self.assertFalse((project / "visualizer.json").exists())
+            self.assertEqual(values["master"], "")
+            shutil.copyfile(audio, project / config["master"])
+
+            # Projects created before the explicit identifier still reopen after being moved.
+            config.pop("moonstem_project")
+            config.pop("stem_source")
+            (project / "source/stems").mkdir(parents=True)
+            shutil.copyfile(audio, project / "source/mix.wav")
+            shutil.copyfile(audio, project / "source/stems/piano.wav")
+            config["mix"] = "source/mix.wav"
+            config["stems"][0]["audio"] = "source/stems/piano.wav"
+            config["art"] = None
+            moonstem.write_json(project / "project.json", config)
+            moved = root / "renamed"
+            project.rename(moved)
+            values, count = moonstem.project_inputs(moved)
+            self.assertEqual(count, 1)
+            self.assertEqual(Path(values["mix"]), moved / "source/mix.wav")
+            self.assertEqual(Path(values["master"]), moved / "master.wav")
+            with patch.object(moonstem, "launch_gui") as launch:
+                self.assertEqual(moonstem.main(["--project", str(moved)]), 0)
+                launch.assert_called_once_with(moved.resolve())
+
+    def test_mix_from_stems(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stems = root / "stems"
+            stems.mkdir()
+            soundfile.write(stems / "piano.wav", np.full(22050, .25, dtype=np.float32), 22050, subtype="FLOAT")
+            stereo = np.tile([.2, .1], (44100 * 2, 1))
+            soundfile.write(stems / "bass.wav", stereo, 44100, subtype="FLOAT")
+            soundfile.write(stems / "drums.wav", np.full(44100, .1, dtype=np.float32), 44100, subtype="FLOAT")
+            project = root / "song"
+            self.assertEqual(run_mode(["--midi", "--import-only", "--project", str(project),
+                                       "--input", str(stems)]), 0)
+            self.assertFalse(list(project.rglob("*.wav")))
+            mix_path = root / "reference.wav"
+            config = moonstem.project_config(project)
+            with moonstem.stem_files(project, config) as paths:
+                moonstem.combine_stems(list(paths.values()), mix_path)
+            mix, rate = soundfile.read(mix_path)
+            self.assertEqual((rate, mix.shape), (44100, (88200, 2)))
+            np.testing.assert_allclose(mix[22050], [.55, .45], atol=.002)
+            np.testing.assert_allclose(mix[66150], [.2, .1], atol=.002)
+
+            analysis = moonstem.analyze(project)
+            self.assertEqual(analysis["duration_seconds"], 2.0)
+            self.assertEqual(len(analysis["signature"]["stems"]), 3)
+            timestamp = (project / "analysis.json").stat().st_mtime_ns
+            self.assertEqual(moonstem.analyze(project), analysis)
+            self.assertEqual((project / "analysis.json").stat().st_mtime_ns, timestamp)
+
+            loud = root / "loud.wav"
+            soundfile.write(loud, np.full(44100, .8, dtype=np.float32), 44100, subtype="FLOAT")
+            output = root / "combined.wav"
+            moonstem.combine_stems([loud, loud], output)
+            mixed, _ = soundfile.read(output)
+            np.testing.assert_allclose(mixed, .99, atol=1e-5)
+
+    def test_import_into_existing_folder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root / "song"
+            project.mkdir()
+            audio = project / "piano.wav"
+            write_wave(audio, np.zeros(22050))
+            original_hash = moonstem.digest(audio)
+            notes = project / "notes.txt"
+            notes.write_text("Keep these notes", encoding="utf-8")
+            self.assertEqual(run_mode(["--midi", "--import-only", "--project", str(project),
+                                       "--input", str(project)]), 0)
+            config = moonstem.project_config(project)
+            self.assertEqual(len(config["stems"]), 1)
+            self.assertEqual(moonstem.digest(project / config["stems"][0]["audio"]), original_hash)
+            self.assertEqual(moonstem.digest(audio), original_hash)
+            self.assertEqual(notes.read_text(encoding="utf-8"), "Keep these notes")
+
+            missing = root / "missing" / "song"
+            self.assertNotEqual(run_mode(["--midi", "--import-only", "--project", str(missing),
+                                          "--input", str(audio)]), 0)
+            self.assertFalse(missing.parent.exists())
+            conflict = root / "conflict"
+            conflict.mkdir()
+            (conflict / "source").write_text("Original content", encoding="utf-8")
+            self.assertNotEqual(run_mode(["--midi", "--import-only", "--project", str(conflict),
+                                          "--input", str(audio)]), 0)
+            self.assertEqual((conflict / "source").read_text(encoding="utf-8"), "Original content")
+            self.assertFalse((conflict / "project.json").exists())
+
+            interrupted = root / "interrupted"
+            interrupted.mkdir()
+            rename = Path.rename
+
+            def fail_preset_move(path, target):
+                if target == interrupted / "project.json":
+                    raise OSError("Simulated publication failure")
+                return rename(path, target)
+
+            with patch.object(Path, "rename", fail_preset_move):
+                with self.assertRaisesRegex(OSError, "Simulated publication failure"):
+                    moonstem.ingest(interrupted, None, audio, None)
+            self.assertFalse((interrupted / "source").exists())
+            self.assertFalse((interrupted / "project.json").exists())
+            moonstem.ingest(interrupted, None, audio, None)
+            self.assertTrue((interrupted / "project.json").is_file())
+
     def test_project_validation_and_lock(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -49,8 +207,8 @@ class MoonstemTest(unittest.TestCase):
             self.assertIsNone(analysis["bpm"])
             self.assertIsNone(analysis["key"])
             with moonstem.project_session(project):
-                result = subprocess.run(moonstem.command_line("-m", "midi", "--project", project, "--analyze-only"),
-                                        capture_output=True, text=True, errors="replace")
+                result = subprocess.run(moonstem.command_line("--midi", "--project", project, "--analyze-only"),
+                                        capture_output=True, text=True, errors="replace", timeout=60)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("already being processed", result.stderr)
             self.assertEqual(moonstem.analyze(project), analysis)
@@ -68,6 +226,22 @@ class MoonstemTest(unittest.TestCase):
                 moonstem.transcribe(project)
 
     def test_visualizer_validation_and_cancellation(self):
+        defaults = visualizer.Settings()
+        self.assertEqual((defaults.x, defaults.y, defaults.radius), (.25, .40, .16875))
+        legacy = {"radius": .135, "x": .25, "y": .55, "opacity": .25}
+        migrated = visualizer.Settings.from_preset(legacy)
+        self.assertEqual((migrated.x, migrated.y, migrated.radius, migrated.opacity), (.25, .40, .16875, .25))
+        self.assertEqual(legacy["radius"], .135)
+        custom = visualizer.Settings.from_preset({"radius": .22, "x": .3, "y": .48})
+        self.assertEqual((custom.x, custom.y, custom.radius), (.3, .48, .22))
+        current = visualizer.Settings.from_preset({"preset_version": 2, "template": "Moonlight", "radius": .135, "y": .55})
+        self.assertEqual((current.radius, current.y), (.135, .55))
+        intermediate = visualizer.Settings.from_preset({"template": "Moonlight", "radius": .135, "y": .55})
+        self.assertEqual((intermediate.radius, intermediate.y, intermediate.preset_version), (.16875, .40, 2))
+        for path in moonstem.TEMPLATE_DIR.glob("*.json"):
+            settings = visualizer.Settings.from_preset(moonstem.read_json(path))
+            self.assertEqual(settings.template, path.stem)
+            self.assertEqual((settings.x, settings.y, settings.radius), (.25, .40, .16875))
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             image = root / "cover.png"
@@ -118,11 +292,11 @@ class MoonstemTest(unittest.TestCase):
         self.assertEqual(moonstem.classify("Electric Piano"), "keys")
 
     def test_child_command_line(self):
-        self.assertEqual(moonstem.command_line("-m", "midi"),
-                         [sys.executable, "-u", str(moonstem.ROOT / "moonstem.py"), "-m", "midi"])
+        self.assertEqual(moonstem.command_line("--midi"),
+                         [sys.executable, "-u", str(moonstem.ROOT / "moonstem.py"), "--midi"])
         executable = moonstem.ROOT / "moonstem.exe"
         with patch.object(moonstem, "COMPILED_EXE", executable):
-            self.assertEqual(moonstem.command_line("-m", "video"), [str(executable), "-m", "video"])
+            self.assertEqual(moonstem.command_line("--video"), [str(executable), "--video"])
 
     def test_appimage_launcher(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -159,53 +333,63 @@ class MoonstemTest(unittest.TestCase):
                 archive.write(root / "drums.wav", "03 Drums.wav")
                 archive.writestr("__MACOSX/._Piano.wav", b"macOS resource fork")
             project = root / "song"
-            self.assertEqual(run_mode(["-m", "midi", "--import-only", "--project", str(project),
+            self.assertEqual(run_mode(["--midi", "--import-only", "--project", str(project),
                                            "--input", str(root / "stems.zip"), "--mix", str(root / "mix.wav"),
                                            "--art", str(root / "art.png")]), 0)
             config = moonstem.project_config(project)
             self.assertEqual(len(config["stems"]), 3)
-            self.assertEqual(moonstem.digest(root / "mix.wav"), moonstem.digest(project / "source/mix.wav"))
+            self.assertEqual(Path(config["mix"]), root / "mix.wav")
+            self.assertEqual(Path(config["stem_source"]), root / "stems.zip")
+            self.assertFalse(list(project.rglob("*.wav")))
+            with moonstem.stem_files(project, config) as paths:
+                self.assertEqual(moonstem.digest(paths[config["stems"][0]["id"]]), moonstem.digest(root / "bass.wav"))
+                extracted = list(paths.values())
+            self.assertTrue(all(not path.exists() for path in extracted))
             self.assertEqual([s["instrument"] for s in config["stems"]], ["bass", "percussion", "piano"])
-            self.assertNotEqual(run_mode(["-m", "midi", "--import-only", "--project", str(project),
+            self.assertNotEqual(run_mode(["--midi", "--import-only", "--project", str(project),
                                           "--input", str(root / "stems.zip")]), 0)
-            self.assertEqual(run_mode(["-m", "midi", "--analyze-only", "--project", str(project)]), 0)
-            self.assertAlmostEqual(moonstem.read_json(project / "analysis.json")["duration_seconds"], 4.0)
+            self.assertFalse((project / "analysis.json").exists())
             config["bpm_override"] = 120
             moonstem.write_json(project / "project.json", config)
-            self.assertEqual(run_mode(["-m", "midi", "--project", str(project)]), 0)
-            review = moonstem.read_json(project / "daw/review.json")
+            self.assertEqual(run_mode(["--midi", "--project", str(project)]), 0)
+            self.assertAlmostEqual(moonstem.read_json(project / "analysis.json")["duration_seconds"], 4.0)
+            self.assertEqual(run_mode(["--midi", "--analyze-only", "--project", str(project)]), 0)
+            review = moonstem.read_json(project / ".cache/review.json")
             self.assertEqual(review["bpm"], 120)
             self.assertEqual(review["stems"][1]["status"], "audio only")
-            midi = pretty_midi.PrettyMIDI(str(project / "daw/combined.mid"))
+            midi = pretty_midi.PrettyMIDI(str(project / "midi/combined.mid"))
             self.assertEqual(len(midi.instruments), 2)
             self.assertTrue(all(track.notes for track in midi.instruments))
             self.assertGreater(min(note.start for track in midi.instruments for note in track.notes), 0.3)
             self.assertAlmostEqual(midi.get_tempo_changes()[1][0], 120)
-            self.assertTrue((project / "daw/README.md").is_file())
-            outputs = sorted((project / "daw/midi").glob("*.mid"))
+            self.assertTrue((project / "midi/README.txt").is_file())
+            outputs = sorted(path for path in (project / "midi").glob("*.mid") if path.stem not in {"combined", "melody"})
+            self.assertFalse((project / "daw").exists())
+            self.assertTrue((project / "midi/melody.mid").is_file())
+            self.assertEqual(len(list((project / "midi/melodies").glob("*.mid"))), len(outputs))
             before = [path.stat().st_mtime_ns for path in outputs]
-            combined_time = (project / "daw/combined.mid").stat().st_mtime_ns
-            self.assertEqual(run_mode(["-m", "midi", "--project", str(project)]), 0)
+            combined_time = (project / "midi/combined.mid").stat().st_mtime_ns
+            self.assertEqual(run_mode(["--midi", "--project", str(project)]), 0)
             self.assertEqual(before, [path.stat().st_mtime_ns for path in outputs])
-            self.assertEqual(combined_time, (project / "daw/combined.mid").stat().st_mtime_ns)
+            self.assertEqual(combined_time, (project / "midi/combined.mid").stat().st_mtime_ns)
             edited = pretty_midi.PrettyMIDI(str(outputs[0]))
             edited.instruments[0].notes[0].velocity = 1
             edited.write(str(outputs[0]))
             edited_hash = moonstem.digest(outputs[0])
-            self.assertEqual(run_mode(["-m", "midi", "--project", str(project)]), 0)
-            self.assertIn(edited_hash, [moonstem.digest(path) for path in (project / "daw/preserved").glob("*.mid")])
+            self.assertEqual(run_mode(["--midi", "--project", str(project)]), 0)
+            self.assertIn(edited_hash, [moonstem.digest(path) for path in (project / ".cache/preserved").glob("*.mid")])
             config["stems"][0]["transcribe"] = False
             moonstem.write_json(project / "project.json", config)
-            self.assertEqual(run_mode(["-m", "midi", "--project", str(project)]), 0)
+            self.assertEqual(run_mode(["--midi", "--project", str(project)]), 0)
             self.assertFalse(outputs[0].exists())
-            self.assertEqual(len(pretty_midi.PrettyMIDI(str(project / "daw/combined.mid")).instruments), 1)
+            self.assertEqual(len(pretty_midi.PrettyMIDI(str(project / "midi/combined.mid")).instruments), 1)
             shutil.copyfile(root / "mix.wav", project / "master.wav")
-            self.assertEqual(run_mode(["-m", "video", "--project", str(project), "--visualizer", "--still", "--at", "1"]), 0)
+            self.assertEqual(run_mode(["--video", "--project", str(project), "--visualizer", "--still", "--at", "1"]), 0)
             with Image.open(project / "video/preview.png") as preview:
                 self.assertEqual(preview.size, (1920, 1080))
-            self.assertEqual(run_mode(["-m", "video", "--project", str(project),
+            self.assertEqual(run_mode(["--video", "--project", str(project),
                                            "--visualizer", "Ice Blue", "--preview-seconds", "0.5"]), 0)
-            self.assertEqual(run_mode(["-m", "video", "--project", str(project), "--visualizer"]), 0)
+            self.assertEqual(run_mode(["--video", "--project", str(project), "--visualizer"]), 0)
             movie = project / "video/master.mp4"
             probe = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(movie)],
                                    check=True, capture_output=True, text=True)
@@ -216,16 +400,16 @@ class MoonstemTest(unittest.TestCase):
             self.assertEqual(audio["codec_name"], "aac")
             self.assertAlmostEqual(float(info["format"]["duration"]), 4, delta=0.1)
             mtime = movie.stat().st_mtime_ns
-            self.assertEqual(run_mode(["-m", "video", "--project", str(project), "--visualizer"]), 0)
+            self.assertEqual(run_mode(["--video", "--project", str(project), "--visualizer"]), 0)
             self.assertEqual(movie.stat().st_mtime_ns, mtime)
             static = root / "static.mp4"
-            self.assertEqual(run_mode(["-m", "video", "-i", str(root / "mix.wav"), "--art", str(root / "art.png"), "-o", str(static)]), 0)
+            self.assertEqual(run_mode(["--video", "-i", str(root / "mix.wav"), "--art", str(root / "art.png"), "-o", str(static)]), 0)
             self.assertTrue(static.is_file())
             duration = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(static)],
                                       check=True, capture_output=True, text=True)
             self.assertAlmostEqual(float(duration.stdout), 4, delta=0.1)
             single = root / "single"
-            self.assertEqual(run_mode(["-m", "midi", "-i", str(root / "piano.wav"), "--project", str(single), "--import-only"]), 0)
+            self.assertEqual(run_mode(["--midi", "-i", str(root / "piano.wav"), "--project", str(single), "--import-only"]), 0)
             self.assertEqual(len(moonstem.project_config(single)["stems"]), 1)
             self.assertIsNone(moonstem.project_config(single)["art"])
 

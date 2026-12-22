@@ -1,0 +1,16 @@
+{
+  "instrument": "acoustic-guitar",
+  "transcription": {
+    "onset_threshold": 0.53,
+    "frame_threshold": 0.32,
+    "minimum_note_length": 95
+  },
+  "cleanup": {
+    "minimum_velocity": 7,
+    "minimum_duration_ms": 45
+  },
+  "midi": {
+    "program": 25,
+    "is_drum": false
+  }
+}

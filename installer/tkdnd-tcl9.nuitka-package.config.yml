@@ -1,0 +1,19 @@
+- module-name: 'tkinterdnd2.TkinterDnD'
+  data-files:
+    - dirs:
+        - 'tkdnd/win-x64-tcl9'
+      when: 'use_tkinter and win32 and arch_amd64'
+    - dirs:
+        - 'tkdnd/linux-x64-tcl9'
+      when: 'use_tkinter and linux and arch_amd64'
+  dlls:
+    - from_filenames:
+        relative_path: 'tkdnd/win-x64-tcl9'
+        prefixes:
+          - 'libtkdnd'
+      when: 'use_tkinter and win32 and arch_amd64'
+    - from_filenames:
+        relative_path: 'tkdnd/linux-x64-tcl9'
+        prefixes:
+          - 'libtcl9tkdnd'
+      when: 'use_tkinter and linux and arch_amd64'

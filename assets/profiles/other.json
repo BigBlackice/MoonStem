@@ -1,0 +1,9 @@
+{
+  "instrument": "other",
+  "transcription": {},
+  "cleanup": {},
+  "midi": {
+    "program": 0,
+    "is_drum": false
+  }
+}

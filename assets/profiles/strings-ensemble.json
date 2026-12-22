@@ -1,0 +1,17 @@
+{
+  "instrument": "strings-ensemble",
+  "transcription": {
+    "onset_threshold": 0.54,
+    "frame_threshold": 0.32,
+    "minimum_note_length": 120
+  },
+  "cleanup": {
+    "minimum_velocity": 8,
+    "minimum_duration_ms": 60,
+    "merge_gap_ms": 35
+  },
+  "midi": {
+    "program": 48,
+    "is_drum": false
+  }
+}

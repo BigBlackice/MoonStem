@@ -15,7 +15,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Modified by Moonstem: package-relative imports, ONNX-only loading and cooperative cancellation.
+# Modified by MoonStem: package-relative imports, ONNX-only loading, cooperative cancellation,
+# and independent decoding of cached model predictions.
 
 import csv
 import enum
@@ -294,6 +295,30 @@ def save_note_events(
             writer.writerow(row)
 
 
+def decode_predictions(
+    model_output: Dict[str, np.array],
+    onset_threshold: float = 0.5,
+    frame_threshold: float = 0.3,
+    minimum_note_length: float = 127.70,
+    minimum_frequency: Optional[float] = None,
+    maximum_frequency: Optional[float] = None,
+    multiple_pitch_bends: bool = False,
+    melodia_trick: bool = True,
+    midi_tempo: float = 120,
+    cancel=lambda: False,
+):
+    """Decode cached activations without changing them or running inference again."""
+    if cancel():
+        raise InterruptedError("Transcription cancelled")
+    min_note_len = int(np.round(minimum_note_length / 1000 * (AUDIO_SAMPLE_RATE / FFT_HOP)))
+    return infer.model_output_to_notes(
+        {key: value.copy() for key, value in model_output.items()},
+        onset_thresh=onset_threshold, frame_thresh=frame_threshold, min_note_len=min_note_len,
+        min_freq=minimum_frequency, max_freq=maximum_frequency, multiple_pitch_bends=multiple_pitch_bends,
+        melodia_trick=melodia_trick, midi_tempo=midi_tempo, cancel=cancel,
+    )
+
+
 def predict(
     audio_path: Union[pathlib.Path, str],
     model_or_model_path: Union[Model, pathlib.Path, str] = ICASSP_2022_MODEL_PATH,
@@ -333,21 +358,10 @@ def predict(
         print(f"Predicting MIDI for {audio_path}...")
 
         model_output = run_inference(audio_path, model_or_model_path, debug_file, cancel)
-        if cancel():
-            raise InterruptedError("Transcription cancelled")
         min_note_len = int(np.round(minimum_note_length / 1000 * (AUDIO_SAMPLE_RATE / FFT_HOP)))
-        midi_data, note_events = infer.model_output_to_notes(
-            model_output,
-            onset_thresh=onset_threshold,
-            frame_thresh=frame_threshold,
-            min_note_len=min_note_len,  # convert to frames
-            min_freq=minimum_frequency,
-            max_freq=maximum_frequency,
-            multiple_pitch_bends=multiple_pitch_bends,
-            melodia_trick=melodia_trick,
-            midi_tempo=midi_tempo,
-            cancel=cancel,
-        )
+        midi_data, note_events = decode_predictions(model_output, onset_threshold, frame_threshold,
+                                                    minimum_note_length, minimum_frequency, maximum_frequency,
+                                                    multiple_pitch_bends, melodia_trick, midi_tempo, cancel)
 
     if debug_file:
         with open(debug_file) as f:

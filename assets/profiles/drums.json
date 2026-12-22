@@ -1,0 +1,21 @@
+{
+  "instrument": "drums",
+  "transcription": {
+    "onset_threshold": 0.5,
+    "frame_threshold": 0.3,
+    "minimum_note_length": 127.7,
+    "minimum_frequency": null,
+    "maximum_frequency": null,
+    "melodia_trick": true,
+    "multiple_pitch_bends": false
+  },
+  "cleanup": {
+    "enabled": true,
+    "remove_duplicates": true,
+    "correct_overlaps": true
+  },
+  "midi": {
+    "program": 0,
+    "is_drum": true
+  }
+}

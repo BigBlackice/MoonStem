@@ -26,7 +26,7 @@ WizardStyle=modern
 Source: "build\moonstem.dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{commonprograms}\Moonstem"; Filename: "{app}\moonstem.exe"; Parameters: "-m gui"; WorkingDir: "{app}"
+Name: "{commonprograms}\Moonstem"; Filename: "{app}\moonstem.exe"; WorkingDir: "{app}"
 
 [Code]
 const

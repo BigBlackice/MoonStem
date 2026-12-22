@@ -1,5 +1,5 @@
 """MoonStem Visualizer — radial frequency-spectrum renderer."""
-import json, math, os, shutil, subprocess, threading, queue, time, tempfile
+import math, os, shutil, subprocess, threading, queue, time, tempfile
 from contextlib import suppress
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -15,9 +15,9 @@ class Settings:
     secondary:str='#8299d9'
     opacity:float=0.69
     glow:float=0.30
-    radius:float=0.135
+    radius:float=0.16875
     x:float=0.25
-    y:float=0.55
+    y:float=0.40
     response:float=0.65
     smoothing:float=0.5
     thickness:float=2.1
@@ -27,8 +27,26 @@ class Settings:
     width:int=1920
     height:int=1080
     fit:str='Fit entire image'
+    template:str | None=None
+    preset_version:int=2
+
+    @classmethod
+    def from_preset(cls, data):
+        if not isinstance(data, dict):
+            raise ValueError('Visualizer preset must contain a JSON object.')
+        if data.get('preset_version', 1) == 1:
+            # Legacy project presets contain a copy of the previous template defaults.
+            data = data.copy()
+            if data.get('radius') == .135:
+                data['radius'] = cls.radius
+            if data.get('y') == .55:
+                data['y'] = cls.y
+            data['preset_version'] = 2
+        return cls(**data)
 
     def __post_init__(self):
+        if self.preset_version != 2:
+            raise ValueError('Unsupported visualizer preset version.')
         if any(type(value) is not int or value <= 0 or value % 2 for value in (self.width, self.height)):
             raise ValueError('Video dimensions must be positive even integers.')
         if self.width * self.height > 7680 * 4320:
@@ -47,6 +65,8 @@ class Settings:
             raise ValueError('Unknown image fit mode.')
         if type(self.particles) is not bool:
             raise ValueError('particles must be true or false.')
+        if self.template is not None and not isinstance(self.template, str):
+            raise ValueError('template must be a name or null.')
         for color in (self.primary, self.secondary):
             ImageColor.getcolor(color, 'RGB')
 
@@ -220,16 +240,17 @@ def render(audio,art,output,s:Settings,analysis=None,limit=None,progress=lambda 
         temp.unlink(missing_ok=True)
 
 
-def gui(audio=None, art=None, preset=None):
+def build_studio(parent, audio=None, art=None, preset=None):
     import tkinter as tk
     from tkinter import ttk,filedialog,colorchooser,messagebox
     from PIL import ImageTk
-    root=tk.Tk(); root.title('MoonStem Visualizer Studio'); root.geometry('1180x820'); root.minsize(890,650)
-    root.configure(bg='#111523'); style=ttk.Style(root); style.theme_use('clam'); style.configure('.',background='#1b2030',foreground='#e6eaf7',fieldbackground='#252b3e',font=('Segoe UI',10)); style.configure('TButton',padding=6); style.configure('TFrame',background='#1b2030'); style.configure('TLabel',background='#1b2030'); style.configure('TCheckbutton',background='#1b2030'); style.configure('TScale',background='#1b2030'); style.configure('TCombobox',fieldbackground='#252b3e'); style.configure('Accent.TButton',background='#6379b8',foreground='white'); style.configure('Title.TLabel',font=('Segoe UI',17,'bold'))
-    s=Settings(**json.loads(Path(preset).read_text(encoding='utf-8-sig'))) if preset else Settings(); state={'audio':None,'art':None,'analysis':None,'busy':False,'playing':False,'cancel':False,'closing':False,'bg':None,'photo':None,'last':0}; q=queue.Queue(); vars={}
-    main=ttk.Frame(root,padding=12); main.pack(fill='both',expand=True)
+    from moonstem import DEFAULT_PRESET, TEMPLATE_DIR, read_json
+    root = parent.winfo_toplevel()
+    templates = {path.stem: path for path in sorted(TEMPLATE_DIR.glob('*.json'))}
+    s=Settings.from_preset(read_json(preset or DEFAULT_PRESET)); state={'audio':None,'art':None,'analysis':None,'busy':False,'playing':False,'cancel':False,'closing':False,'bg':None,'photo':None,'last':0,'applying_preset':False}; q=queue.Queue(); vars={}
+    main=ttk.Frame(parent,padding=12); main.pack(fill='both',expand=True)
     sidebar_host=ttk.Frame(main); sidebar_host.pack(side='left',fill='y')
-    settings_canvas=tk.Canvas(sidebar_host,bg='#1b2030',highlightthickness=0,width=350)
+    settings_canvas=tk.Canvas(sidebar_host,bg='#1b2130',highlightthickness=0,width=350)
     scrollbar=ttk.Scrollbar(sidebar_host,orient='vertical',command=settings_canvas.yview)
     settings_canvas.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side='right',fill='y');settings_canvas.pack(side='left',fill='y',expand=True)
@@ -245,12 +266,12 @@ def gui(audio=None, art=None, preset=None):
     root.bind_all('<MouseWheel>',scroll_settings)
     root.bind_all('<Button-4>',scroll_settings);root.bind_all('<Button-5>',scroll_settings)
     right=ttk.Frame(main,padding=12); right.pack(side='left',fill='both',expand=True)
-    ttk.Label(sidebar,text='MoonStem Visualizer',style='Title.TLabel').pack(anchor='w'); ttk.Label(sidebar,text='Circular spectrum studio').pack(anchor='w',pady=(0,12))
-    audio_label=ttk.Label(sidebar,text='No audio selected',wraplength=275); art_label=ttk.Label(sidebar,text='No artwork selected',wraplength=275)
+    ttk.Label(sidebar,text='Circular spectrum',style='Section.TLabel').pack(anchor='w',pady=(0,12))
+    audio_label=ttk.Label(sidebar,text='No audio',wraplength=275); art_label=ttk.Label(sidebar,text='No artwork',wraplength=275)
     def pick_audio(path=None):
-        p=str(path) if path else filedialog.askopenfilename(filetypes=[('Audio','*.mp3 *.wav *.flac *.m4a *.aac *.ogg *.opus'),('All files','*')]);
+        p=str(path) if path else filedialog.askopenfilename(parent=root, filetypes=[('Audio','*.mp3 *.wav *.flac *.m4a *.aac *.ogg *.opus'),('All files','*')]);
         if not p:return
-        if state['busy']:return
+        if state['busy'] or state['closing']:return
         state.update(audio=p,analysis=None,playing=False,busy=True,cancel=False); audio_label.configure(text=Path(p).name); status.set('Analyzing audio…'); progress['value']=0; update_buttons()
         fps=int(vars['fps'].get()); smoothing=s.smoothing
         def worker():
@@ -263,9 +284,9 @@ def gui(audio=None, art=None, preset=None):
             except Exception as e:q.put(('error',str(e)))
         threading.Thread(target=worker,daemon=True).start()
     def pick_art(path=None):
-        p=str(path) if path else filedialog.askopenfilename(filetypes=[('Images','*.png *.jpg *.jpeg *.webp *.bmp'),('All files','*')]);
+        p=str(path) if path else filedialog.askopenfilename(parent=root, filetypes=[('Images','*.png *.jpg *.jpeg *.webp *.bmp'),('All files','*')]);
         if p:state['art']=p; state['bg']=None; art_label.configure(text=Path(p).name); refresh(); update_buttons()
-    ab=ttk.Button(sidebar,text='Choose audio…',command=pick_audio); ab.pack(fill='x'); audio_label.pack(anchor='w',pady=(2,7)); ib=ttk.Button(sidebar,text='Choose background…',command=pick_art); ib.pack(fill='x'); art_label.pack(anchor='w',pady=(2,10))
+    ab=ttk.Button(sidebar,text='Choose audio…',command=pick_audio); ab.pack(fill='x'); audio_label.pack(anchor='w',pady=(2,7)); ib=ttk.Button(sidebar,text='Choose artwork…',command=pick_art); ib.pack(fill='x'); art_label.pack(anchor='w',pady=(2,10))
     def settings():
         d=asdict(s)
         for k,v in vars.items(): d[k]=v.get()
@@ -273,6 +294,13 @@ def gui(audio=None, art=None, preset=None):
     def change(*_): state['bg']=None; refresh()
     def combo(label,key,options):
         row=ttk.Frame(sidebar); row.pack(fill='x',pady=2); ttk.Label(row,text=label).pack(side='left'); v=tk.StringVar(value=str(getattr(s,key))); vars[key]=v; c=ttk.Combobox(row,textvariable=v,values=options,width=17,state='readonly'); c.pack(side='right'); c.bind('<<ComboboxSelected>>',change); return c
+    template_row = ttk.Frame(sidebar)
+    template_row.pack(fill='x', pady=(2, 8))
+    ttk.Label(template_row, text='Template').pack(side='left')
+    s.template = s.template or (s.palette if s.palette in templates else None)
+    template_name = tk.StringVar(value=s.template or 'Custom')
+    template_control = ttk.Combobox(template_row, textvariable=template_name, values=list(templates), width=17, state='readonly')
+    template_control.pack(side='right')
     combo('Style','style',['Ribbon + bars','Radial bars','Smooth ribbon']); palette=combo('Palette','palette',list(PALETTES)+['Custom'])
     vars['primary']=tk.StringVar(value=s.primary); vars['secondary']=tk.StringVar(value=s.secondary)
     def apply_palette(*_):
@@ -285,11 +313,12 @@ def gui(audio=None, art=None, preset=None):
         if c:vars[key].set(c);vars['palette'].set('Custom');refresh()
     for key in ('primary','secondary'):ttk.Button(r,text=key.title()+' color',command=lambda k=key:custom(k)).pack(side='left',fill='x',expand=True,padx=2)
     def slider(label,key,lo,hi):
-        r=ttk.Frame(sidebar);r.pack(fill='x',pady=2); ttk.Label(r,text=label,width=13).pack(side='left');v=tk.DoubleVar(value=getattr(s,key));vars[key]=v; val=ttk.Label(r,width=5);val.pack(side='right');
-        def moved(*_):val.configure(text=f'{v.get():.2f}');refresh()
-        ttk.Scale(r,from_=lo,to=hi,variable=v,length=130).pack(side='right',fill='x',expand=True);val.configure(text=f'{v.get():.2f}');v.trace_add('write',moved)
+        r=ttk.Frame(sidebar);r.pack(fill='x',pady=2); ttk.Label(r,text=label,width=13).pack(side='left');v=tk.DoubleVar(value=getattr(s,key));vars[key]=v; val=ttk.Label(r,width=8);val.pack(side='right');
+        precision = 5 if key == 'radius' else 2
+        def moved(*_):val.configure(text=f'{v.get():.{precision}f}');refresh()
+        ttk.Scale(r,from_=lo,to=hi,variable=v,length=130).pack(side='right',fill='x',expand=True);val.configure(text=f'{v.get():.{precision}f}');v.trace_add('write',moved)
     for args in [('Opacity','opacity',0,1),('Glow','glow',0,1),('Radius','radius',.06,.28),('Position X','x',.08,.92),('Position Y','y',.10,.90),('Reactivity','response',0,1.5),('Line width','thickness',.6,4),('Bass pulse','pulse',0,.35)]:slider(*args)
-    vars['particles']=tk.BooleanVar(value=s.particles);ttk.Checkbutton(sidebar,text='Subtle orbiting particles',variable=vars['particles'],command=lambda:refresh()).pack(anchor='w',pady=4)
+    vars['particles']=tk.BooleanVar(value=s.particles);ttk.Checkbutton(sidebar,text='Orbiting particles',variable=vars['particles'],command=lambda:refresh()).pack(anchor='w',pady=4)
     combo('Image fit','fit',['Crop to fill','Fit entire image']);fps_control=combo('Frame rate','fps',['24','30','60']);res=tk.StringVar(value=f'{s.width}×{s.height}'); row=ttk.Frame(sidebar);row.pack(fill='x',pady=2);ttk.Label(row,text='Resolution').pack(side='left');res_control=ttk.Combobox(row,textvariable=res,values=['1280×720','1920×1080','2560×1440','3840×2160'],state='readonly',width=17);res_control.pack(side='right');res_control.bind('<<ComboboxSelected>>',change)
     def fps_changed(*_):
         if state['audio'] and not state['busy']:pick_audio(state['audio'])
@@ -299,8 +328,10 @@ def gui(audio=None, art=None, preset=None):
     scrub=tk.DoubleVar(value=0); time_label=ttk.Label(right,text='00:00'); time_label.pack(anchor='e'); bar=ttk.Scale(right,from_=0,to=1,variable=scrub,command=lambda _:refresh());bar.pack(fill='x')
     controls=ttk.Frame(right); controls.pack(fill='x',pady=8)
     def play():state['playing']=not state['playing']; pb.configure(text='Pause preview' if state['playing'] else 'Play preview');state['last']=time.monotonic()
-    pb=ttk.Button(controls,text='Play preview',command=play);pb.pack(side='left');ttk.Label(controls,text='Silent visual preview • click image to position').pack(side='left',padx=8)
+    pb=ttk.Button(controls,text='Play preview',command=play);pb.pack(side='left');ttk.Label(controls,text='Silent preview • Click to position').pack(side='left',padx=8)
     def refresh():
+        if state['applying_preset']:
+            return
         try:
             current=settings();W=max(1,canvas.winfo_width());H=max(1,canvas.winfo_height());aspect=current.width/current.height
             pw=max(1,min(W,int(H*aspect)));ph=max(1,min(H,int(pw/aspect)));key=(state['art'],pw,ph,current.fit,file_stamp(state['art']) if state['art'] else None)
@@ -312,9 +343,10 @@ def gui(audio=None, art=None, preset=None):
         if not state['bg']:return
         _,pw,ph,*_=state['bg'][0]; W=canvas.winfo_width(); H=canvas.winfo_height();vars['x'].set(max(.08,min(.92,(event.x-(W-pw)/2)/pw)));vars['y'].set(max(.10,min(.90,(event.y-(H-ph)/2)/ph)));refresh()
     canvas.bind('<Button-1>',position);canvas.bind('<Configure>',lambda _:refresh())
-    status=tk.StringVar(value='Select audio to begin. Artwork is optional.');ttk.Label(right,textvariable=status,wraplength=640).pack(anchor='w',pady=4);progress=ttk.Progressbar(right,maximum=100);progress.pack(fill='x',pady=4)
+    status=tk.StringVar(value='Choose audio. Artwork optional.');ttk.Label(right,textvariable=status,wraplength=640).pack(anchor='w',pady=4);progress=ttk.Progressbar(right,maximum=100);progress.pack(fill='x',pady=4)
     def export():
-        p=filedialog.asksaveasfilename(defaultextension='.mp4',filetypes=[('MP4 video','*.mp4')],initialfile=Path(state['audio']).stem+'.mp4')
+        if state['closing'] or state['busy']:return
+        p=filedialog.asksaveasfilename(parent=root, defaultextension='.mp4',filetypes=[('MP4 video','*.mp4')],initialfile=Path(state['audio']).stem+'.mp4')
         if not p:return
         current=settings();audio=state['audio'];art=state['art']
         try:stamp=file_stamp(audio)
@@ -328,30 +360,53 @@ def gui(audio=None, art=None, preset=None):
         threading.Thread(target=worker,daemon=True).start()
     def save_preset():
         from moonstem import write_json
-        p=filedialog.asksaveasfilename(defaultextension='.json',filetypes=[('Visualizer preset','*.json')],initialdir=str(Path(preset).parent) if preset else None,initialfile=Path(preset).name if preset else 'visualizer.json');
+        p=filedialog.asksaveasfilename(parent=root, defaultextension='.json',filetypes=[('Visualizer preset','*.json')],initialdir=str(Path(preset).parent) if preset else None,initialfile=Path(preset).name if preset else 'visualizer.json');
         if p:
             try:write_json(Path(p),asdict(settings()))
             except Exception as e:messagebox.showerror('Preset',str(e))
+    def apply_preset(path, name=None):
+        nonlocal s
+        try:
+            new = Settings.from_preset(read_json(path))
+            new.template = name or new.template or (new.palette if new.palette in templates else None)
+            s = new
+            state['applying_preset'] = True
+            try:
+                for key, variable in vars.items():
+                    variable.set(getattr(s, key))
+                res.set(f'{s.width}×{s.height}')
+                template_name.set(s.template or 'Custom')
+            finally:
+                state['applying_preset'] = False
+            change()
+            if state['audio'] and (state.get('analysis_smoothing') != s.smoothing or state.get('analysis_fps') != s.fps):
+                pick_audio(state['audio'])
+        except Exception as e:messagebox.showerror('Preset',str(e))
+
+    def select_template(*_):
+        name = template_name.get()
+        if not state['busy'] and name in templates:
+            apply_preset(templates[name], name)
+
+    template_control.bind('<<ComboboxSelected>>', select_template)
+
     def load_preset():
         if state['busy']:return
-        p=filedialog.askopenfilename(filetypes=[('Visualizer preset','*.json')]);
-        if not p:return
-        try:
-            d=json.loads(Path(p).read_text(encoding='utf-8-sig')); new=Settings(**d)
-            for k,v in vars.items():v.set(getattr(new,k))
-            s.smoothing=new.smoothing;res.set(f'{new.width}×{new.height}');change()
-            if state['audio'] and (state.get('analysis_smoothing')!=new.smoothing or state.get('analysis_fps')!=new.fps):pick_audio(state['audio'])
-        except Exception as e:messagebox.showerror('Preset',str(e))
+        p=filedialog.askopenfilename(parent=root, filetypes=[('Visualizer preset','*.json')]);
+        if p:
+            apply_preset(p)
     def cancel_job():
         state['cancel']=True;status.set('Cancelling…');update_buttons()
     bottom=ttk.Frame(right);bottom.pack(fill='x',pady=8);load_button=ttk.Button(bottom,text='Load preset',command=load_preset);load_button.pack(side='left');ttk.Button(bottom,text='Save preset',command=save_preset).pack(side='left',padx=5);eb=ttk.Button(bottom,text='Export MP4',style='Accent.TButton',command=export);eb.pack(side='right');cb=ttk.Button(bottom,text='Cancel',command=cancel_job);cb.pack(side='right',padx=5)
     def update_buttons():
         eb.configure(state='normal' if state['analysis'] and not state['busy'] else 'disabled');ab.configure(state='disabled' if state['busy'] else 'normal');ib.configure(state='disabled' if state['busy'] else 'normal');load_button.configure(state='disabled' if state['busy'] else 'normal');fps_control.configure(state='disabled' if state['busy'] else 'readonly');cb.configure(state='normal' if state['busy'] and not state['cancel'] else 'disabled');pb.configure(state='normal' if state['analysis'] and not state['busy'] else 'disabled');pb.configure(text='Pause preview' if state['playing'] else 'Play preview')
+        template_control.configure(state='disabled' if state['busy'] else 'readonly')
     def tick():
         while not q.empty():
             m=q.get_nowait();kind=m[0]
             if state['closing'] and kind in ('analysis','done','error','cancelled'):
-                root.destroy();return
+                state['busy'] = False
+                return
             if kind=='progress':progress['value']=m[1]*100;status.set(m[2])
             elif kind=='analysis':state.update(analysis=m[1],analysis_fps=m[2],analysis_smoothing=m[3],analysis_stamp=m[4],busy=False);bar.configure(to=m[1][1]);scrub.set(0);refresh();update_buttons()
             elif kind=='done':state['busy']=False;status.set('Saved '+m[1]);update_buttons();messagebox.showinfo('Export complete',m[1])
@@ -363,14 +418,14 @@ def gui(audio=None, art=None, preset=None):
     update_buttons()
     if art:pick_art(art)
     if audio:pick_audio(audio)
-    def close():
-        if state['closing']:return
+    def cancel_for_close():
+        state['closing'] = True
+        state['playing'] = False
         if state['busy']:
-            if messagebox.askyesno('Visualizer','Cancel the active task and close the studio?'):
-                state['closing']=True;cancel_job()
-        else:root.destroy()
-    root.protocol('WM_DELETE_WINDOW',close)
-    root.after(50,tick);root.mainloop()
+            cancel_job()
+
+    root.after(50, tick)
+    return lambda: state['busy'], cancel_for_close
 
 
 def render_static(audio, art, output, s, limit=None, cancel=lambda:False):

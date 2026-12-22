@@ -1,0 +1,17 @@
+{
+  "instrument": "synth-lead",
+  "transcription": {
+    "onset_threshold": 0.52,
+    "frame_threshold": 0.32,
+    "minimum_note_length": 105
+  },
+  "cleanup": {
+    "minimum_velocity": 6,
+    "minimum_duration_ms": 45,
+    "merge_gap_ms": 25
+  },
+  "midi": {
+    "program": 80,
+    "is_drum": false
+  }
+}

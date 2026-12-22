@@ -1,0 +1,21 @@
+{
+  "instrument": "bass",
+  "transcription": {
+    "onset_threshold": 0.53,
+    "frame_threshold": 0.32,
+    "minimum_note_length": 105,
+    "minimum_frequency": 30,
+    "maximum_frequency": 1000
+  },
+  "cleanup": {
+    "minimum_velocity": 8,
+    "minimum_duration_ms": 55,
+    "merge_gap_ms": 30,
+    "max_polyphony": 1,
+    "extract_melody": true
+  },
+  "midi": {
+    "program": 33,
+    "is_drum": false
+  }
+}

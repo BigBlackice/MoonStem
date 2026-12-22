@@ -41,7 +41,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential patchelf ffmpeg tk tcl libfuse2 squashfs-tools desktop-file-utils
+          sudo apt-get install -y build-essential patchelf ffmpeg tk tcl libfuse2 squashfs-tools desktop-file-utils xvfb xauth xdotool
 
       - name: Install Windows FFmpeg
         if: runner.os == 'Windows'
@@ -100,6 +100,18 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: python -m unittest discover -s tests -v
 
+      - name: Verify compiled GUI launch
+        shell: bash
+        env:
+          MOONSTEM_EXE: ${{ matrix.test_executable }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a python tests/check_compiled_gui.py
+          else
+            python tests/check_compiled_gui.py
+          fi
+
       - name: Build Windows self-extracting installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -150,6 +162,8 @@ jobs:
             $env:MOONSTEM_EXE = Join-Path $installDir 'moonstem.exe'
             python -m unittest discover -s tests -v
             if ($LASTEXITCODE -ne 0) { throw 'Installed application tests failed.' }
+            python tests/check_compiled_gui.py
+            if ($LASTEXITCODE -ne 0) { throw 'Installed GUI launch failed.' }
           } finally {
             $uninstaller = Join-Path $installDir 'unins000.exe'
             if (Test-Path -LiteralPath $uninstaller) {

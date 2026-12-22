@@ -1,0 +1,17 @@
+{
+  "instrument": "backing-vocals",
+  "transcription": {
+    "onset_threshold": 0.55,
+    "frame_threshold": 0.33,
+    "minimum_note_length": 125
+  },
+  "cleanup": {
+    "minimum_velocity": 8,
+    "minimum_duration_ms": 60,
+    "merge_gap_ms": 30
+  },
+  "midi": {
+    "program": 52,
+    "is_drum": false
+  }
+}

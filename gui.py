@@ -3,103 +3,271 @@
 import os
 import queue
 import subprocess
-import sys
 import tempfile
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from moonstem import COMPILED_EXE, PROJECTS_DIR, ROOT, command_line
+from moonstem import COMPILED_EXE, PROJECTS_DIR, ROOT, command_line, project_inputs, unique_project
 
 
-def launch():
-    working_dir = Path.cwd() if COMPILED_EXE else ROOT
-    root = tk.Tk()
-    root.title("MoonStem")
-    root.geometry("1080x820")
-    root.minsize(850, 620)
+def configure_theme(root, title_size=23, button_padding=(10, 7)):
     root.configure(bg="#111521")
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure(".", background="#1b2130", foreground="#e8eaf2", fieldbackground="#252d3e", font=("Segoe UI", 10))
-    style.configure("TButton", padding=(10, 7))
-    style.configure("Accent.TButton", background="#687bb4", foreground="white")
-    style.configure("Title.TLabel", font=("Segoe UI", 23, "bold"))
+    background = "#1b2130"
+    surface = "#252d3e"
+    text = "#e8eaf2"
+    muted = "#a5b0c6"
+    border = "#45536c"
+    accent = "#5269a1"
+    foreground = [("disabled", muted), ("!disabled", text)]
+    hover = [("disabled", surface), ("pressed", "#425373"), ("active", "#344159")]
+    style.configure(".", background=background, foreground=text, fieldbackground=surface,
+                    selectbackground=accent, selectforeground="white", insertcolor=text,
+                    bordercolor=border, lightcolor=border, darkcolor=border,
+                    troughcolor="#151b29", font=("Segoe UI", 10))
+    style.configure("TButton", background=surface, padding=button_padding)
+    style.map("TButton", background=hover, foreground=foreground,
+              bordercolor=[("focus", "#a4b9ef"), ("!focus", border)])
+    style.configure("Accent.TButton", background=accent, foreground="white")
+    style.map("Accent.TButton", background=[("disabled", surface), ("pressed", "#3b5188"), ("active", "#465c95")],
+              foreground=[("disabled", muted), ("!disabled", "white")])
+    for control in ("TEntry", "TCombobox"):
+        style.configure(control, fieldbackground=surface, foreground=text, selectbackground=accent, selectforeground="white")
+        style.map(control, fieldbackground=[("disabled", background), ("readonly", surface), ("!disabled", surface)],
+                  foreground=foreground, selectbackground=[("!disabled", accent)], selectforeground=[("!disabled", "white")],
+                  bordercolor=[("focus", "#a4b9ef"), ("!focus", border)])
+    style.configure("TCombobox", background=surface, arrowcolor=text)
+    style.map("TCombobox", background=hover, arrowcolor=foreground)
+    style.configure("TCheckbutton", background=background, indicatorcolor=surface)
+    style.map("TCheckbutton", foreground=foreground, background=[("active", "#344159")],
+              indicatorcolor=[("disabled", surface), ("selected", accent)])
+    style.configure("TScale", background=accent)
+    style.map("TScale", background=hover)
+    style.configure("TScrollbar", background=surface, arrowcolor=text)
+    style.map("TScrollbar", background=hover, arrowcolor=foreground)
+    style.configure("TProgressbar", background=accent)
+    style.configure("TNotebook", background=background, bordercolor=border)
+    style.configure("TNotebook.Tab", background=surface, foreground=text, padding=(18, 8))
+    style.map("TNotebook.Tab", background=[("selected", accent), ("active", "#344159")],
+              foreground=[("selected", "white"), ("!selected", text)])
+    style.configure("Title.TLabel", font=("Segoe UI", title_size, "bold"))
     style.configure("Section.TLabel", font=("Segoe UI", 13, "bold"))
+    style.configure("Drop.TFrame", borderwidth=1, relief="solid")
+    for option, color in (("background", surface), ("foreground", text),
+                          ("selectBackground", accent), ("selectForeground", "white")):
+        root.option_add(f"*TCombobox*Listbox.{option}", color)
 
-    layout = ttk.Frame(root, padding=23)
-    layout.pack(fill="both", expand=True, padx=10, pady=10)
-    ttk.Label(layout, text="MoonStem", style="Title.TLabel").pack(anchor="w")
-    ttk.Label(layout, text="Audio stems • DAW arrangement • MP4 video").pack(anchor="w", pady=(0, 20))
-    work = ttk.Frame(layout)
+
+class StemChooser(simpledialog.Dialog):
+    """Select a stem directory or ZIP in a single browser."""
+
+    def __init__(self, parent, initial):
+        initial = Path(initial).expanduser() if initial else Path.home()
+        self.directory = initial if initial.is_dir() else initial.parent
+        if not self.directory.is_dir():
+            self.directory = Path.home()
+        super().__init__(parent, title="Choose audio stems")
+
+    def body(self, parent):
+        self.configure(background="#1b2130")
+        parent.configure(background="#1b2130")
+        ttk.Label(parent, text="Double-click folders to browse.").pack(anchor="w")
+        row = ttk.Frame(parent)
+        row.pack(fill="x", pady=6)
+        self.path = tk.StringVar(value=str(self.directory))
+        entry = ttk.Entry(row, textvariable=self.path, width=65)
+        entry.pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Go", command=self.navigate).pack(side="left", padx=4)
+        ttk.Button(row, text="Up", command=lambda: self.show_directory(self.directory.parent)).pack(side="left")
+        frame = ttk.Frame(parent)
+        frame.pack(fill="both", expand=True)
+        self.files = tk.Listbox(frame, height=16, bg="#252d3e", fg="#e8eaf2", selectbackground="#5269a1",
+                                selectforeground="white", exportselection=False)
+        scrollbar = ttk.Scrollbar(frame, command=self.files.yview)
+        self.files.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.files.pack(side="left", fill="both", expand=True)
+        self.files.bind("<<ListboxSelect>>", self.select)
+        self.files.bind("<Double-Button-1>", self.open_selected)
+        self.show_directory(self.directory)
+        return entry
+
+    def buttonbox(self):
+        row = ttk.Frame(self, padding=8)
+        row.pack(fill="x")
+        ttk.Button(row, text="Use selected", style="Accent.TButton", command=self.ok).pack(side="right")
+        ttk.Button(row, text="Cancel", command=self.cancel).pack(side="right", padx=6)
+        self.bind("<Return>", self.ok)
+        self.bind("<Escape>", self.cancel)
+
+    def show_directory(self, directory):
+        try:
+            entries = sorted((p for p in directory.iterdir() if p.is_dir() or p.suffix.lower() == ".zip"),
+                             key=lambda p: (not p.is_dir(), p.name.casefold()))
+        except OSError as exc:
+            messagebox.showerror("Choose audio stems", str(exc), parent=self)
+            return
+        self.directory = directory.resolve()
+        self.path.set(str(self.directory))
+        self.items = entries
+        self.files.delete(0, "end")
+        for path in entries:
+            self.files.insert("end", path.name + ("/" if path.is_dir() else ""))
+
+    def select(self, _event):
+        selection = self.files.curselection()
+        if selection:
+            self.path.set(str(self.items[selection[0]]))
+
+    def open_selected(self, event):
+        self.select(event)
+        if Path(self.path.get()).is_dir():
+            self.navigate()
+        else:
+            self.ok()
+
+    def navigate(self):
+        if self.path.get().strip():
+            self.show_directory(Path(self.path.get().strip()).expanduser())
+
+    def validate(self):
+        path = Path(self.path.get().strip()).expanduser()
+        if self.path.get().strip() and (path.is_dir() or (path.is_file() and path.suffix.lower() == ".zip")):
+            self.result = str(path.resolve())
+            return True
+        messagebox.showinfo("Choose audio stems", "Select an existing folder or ZIP file.", parent=self)
+        return False
+
+
+def launch(initial_project=None):
+    from visualizer import build_studio
+
+    working_dir = Path.cwd() if COMPILED_EXE else ROOT
+    try:
+        from tkinterdnd2 import DND_FILES, TkinterDnD
+    except ImportError:
+        DND_FILES = None
+        root = tk.Tk()
+    else:
+        root = TkinterDnD.Tk()
+    root.title("MoonStem")
+    root.geometry("1180x820")
+    root.minsize(890, 650)
+    configure_theme(root)
+
+    layout = ttk.Frame(root, padding=16)
+    layout.pack(fill="both", expand=True)
+    ttk.Label(layout, text="MoonStem", style="Title.TLabel").pack(anchor="w", pady=(0, 10))
+    tabs = ttk.Notebook(layout)
+    tabs.pack(fill="both", expand=True)
+    midi_tab = ttk.Frame(tabs, padding=16)
+    visual_tab = ttk.Frame(tabs)
+    tabs.add(midi_tab, text="MIDI preparation")
+    tabs.add(visual_tab, text="Visualizer")
+
+    studio_busy, close_studio = build_studio(visual_tab)
+    work = ttk.Frame(midi_tab)
     work.pack(fill="both", expand=True)
-    left_host = ttk.Frame(work, padding=(0, 0, 14, 0))
-    left_host.pack(side="left", fill="both", expand=True)
-    scroll = tk.Canvas(left_host, bg="#1b2130", highlightthickness=0, width=430)
-    scroll_bar = ttk.Scrollbar(left_host, orient="vertical", command=scroll.yview)
-    scroll.configure(yscrollcommand=scroll_bar.set)
-    scroll_bar.pack(side="right", fill="y")
-    scroll.pack(side="left", fill="both", expand=True)
-    left = ttk.Frame(scroll, padding=(0, 0, 10, 0))
-    left_window = scroll.create_window((0, 0), window=left, anchor="nw")
-    left.bind("<Configure>", lambda _: scroll.configure(scrollregion=scroll.bbox("all")))
-    scroll.bind("<Configure>", lambda event: scroll.itemconfigure(left_window, width=event.width))
-
-    def scroll_wheel(event):
-        pointer = root.winfo_containing(event.x_root, event.y_root)
-        if pointer and str(pointer).startswith(str(left_host)):
-            direction = -1 if event.num == 4 else 1 if event.num == 5 else -1 if event.delta > 0 else 1
-            scroll.yview_scroll(direction, "units")
-
-    root.bind_all("<MouseWheel>", scroll_wheel)
-    root.bind_all("<Button-4>", scroll_wheel)
-    root.bind_all("<Button-5>", scroll_wheel)
+    left = ttk.Frame(work, padding=(0, 0, 16, 0))
+    left.pack(side="left", fill="both", expand=True)
     right = ttk.Frame(work)
     right.pack(side="right", fill="both", expand=True)
 
-    project = tk.StringVar(value=str(PROJECTS_DIR / "new-song"))
-    mix = tk.StringVar()
+    automatic_parent = None if initial_project else PROJECTS_DIR
+    automatic_path = automatic_parent
+    project = tk.StringVar(value=str(initial_project or automatic_path))
     stems = tk.StringVar()
-    art = tk.StringVar()
-    master = tk.StringVar()
-    visualizer = tk.BooleanVar(value=True)
-    status = tk.StringVar(value="Choose a new or existing project.")
+    no_cleanup = tk.BooleanVar(value=False)
+    no_melody = tk.BooleanVar(value=False)
+    project_hint = tk.StringVar()
+    status = tk.StringVar(value="Choose stems or a project.")
     events = queue.Queue()
     process = None
     task_dir = None
     closing = False
-    buttons = []
+    loaded_project = None
+    selection_error = False
 
-    def button(parent, title, action, accent=False):
-        widget = ttk.Button(parent, text=title, command=action, style="Accent.TButton" if accent else "TButton")
-        buttons.append(widget)
-        return widget
+    def generate_project(parent, name):
+        nonlocal automatic_parent, automatic_path
+        automatic_parent = parent
+        automatic_path = unique_project(parent, name)
+        project.set(str(automatic_path))
 
-    def select(variable, directories=False, types=None):
-        path = filedialog.askdirectory() if directories else filedialog.askopenfilename(filetypes=types)
+    def choose_project():
+        nonlocal automatic_parent, automatic_path
+        current = Path(project.get()).expanduser()
+        initial = current if current.is_dir() else current.parent
+        path = filedialog.askdirectory(parent=root, title="Choose project or parent folder",
+                                       initialdir=str(initial if initial.is_dir() else Path.home()))
         if path:
-            variable.set(path)
+            folder = Path(path).resolve()
+            if (folder / "project.json").is_file():
+                automatic_parent = automatic_path = None
+                project.set(str(folder))
+            else:
+                automatic_parent = automatic_path = folder
+                project.set(str(folder))
+                auto_name()
 
-    def field(title, variable, chooser, extra=None):
-        ttk.Label(left, text=title).pack(anchor="w", pady=(8, 2))
-        row = ttk.Frame(left)
+    def choose_stems():
+        path = StemChooser(root, stems.get()).result
+        if path:
+            stems.set(path)
+
+    def auto_name(*_):
+        if process is not None or not automatic_parent or project.get() != str(automatic_path) or loaded_project or not stems.get().strip():
+            return
+        source = Path(stems.get().strip()).expanduser()
+        if source.is_dir() or (source.is_file() and source.suffix.lower() == ".zip"):
+            generate_project(automatic_parent, source.name if source.is_dir() else source.stem)
+
+    def field(parent, title, variable, chooser):
+        ttk.Label(parent, text=title).pack(anchor="w", pady=(8, 2))
+        row = ttk.Frame(parent)
         row.pack(fill="x")
-        ttk.Entry(row, textvariable=variable).pack(side="left", fill="x", expand=True)
-        button(row, "Browse", chooser).pack(side="left", padx=(5, 0))
-        if extra:
-            button(row, "Folder", extra).pack(side="left", padx=(4, 0))
+        entry = ttk.Entry(row, textvariable=variable)
+        entry.pack(side="left", fill="x", expand=True)
+        browse = ttk.Button(row, text="Browse", command=chooser)
+        browse.pack(side="left", padx=(5, 0))
+        return entry, browse
 
     ttk.Label(left, text="Project", style="Section.TLabel").pack(anchor="w")
-    field("Project folder", project, lambda: select(project, directories=True))
-    ttk.Label(left, text="For a new song, type a new folder name.", wraplength=410).pack(anchor="w", pady=(4, 9))
-    field("Original mix WAV", mix, lambda: select(mix, types=[("WAV audio", "*.wav")]))
-    field("Audio stems (WAV, ZIP or folder)", stems, lambda: select(stems, types=[("Audio or ZIP", "*.zip *.wav")]), lambda: select(stems, directories=True))
-    field("Cover artwork", art, lambda: select(art, types=[("Artwork", "*.png *.jpg *.jpeg *.webp *.bmp")]))
+    project_controls = field(left, "Project folder", project, choose_project)
+    ttk.Label(left, textvariable=project_hint, wraplength=410).pack(anchor="w", pady=(4, 9))
+    drop_area = ttk.Frame(left, style="Drop.TFrame", padding=(9, 5, 9, 8))
+    drop_area.pack(fill="x", pady=(0, 6))
+    stem_controls = field(drop_area, "Audio stems (ZIP or folder)", stems, choose_stems)
+    drop_hint = "Drop ZIP here." if DND_FILES is not None else "Install dependencies for ZIP drops."
+    ttk.Label(drop_area, text=drop_hint).pack(anchor="w", pady=(4, 0))
+
+    if DND_FILES is not None:
+        def drop_zip(event):
+            if process is not None or loaded_project or closing:
+                return "refuse_drop"
+            paths = root.tk.splitlist(event.data)
+            if len(paths) == 1:
+                path = Path(paths[0])
+                if path.is_file() and path.suffix.lower() == ".zip":
+                    stems.set(str(path.resolve()))
+                    return "copy"
+            return "refuse_drop"
+
+        def register_drop(widget):
+            widget.drop_target_register(DND_FILES)
+            widget.dnd_bind("<<Drop>>", drop_zip)
+            for child in widget.winfo_children():
+                register_drop(child)
+
+        register_drop(drop_area)
 
     ttk.Label(right, text="Activity", style="Section.TLabel").pack(anchor="w")
     log = tk.Text(right, wrap="word", bg="#101521", fg="#c5d6ff", insertbackground="white",
-                  relief="flat", font=("Consolas", 10), width=47, padx=10, pady=10, state="disabled")
+                  selectbackground="#5269a1", selectforeground="white", relief="flat",
+                  font=("Consolas", 10), width=47, padx=10, pady=10, state="disabled")
     scrollbar = ttk.Scrollbar(right, orient="vertical", command=log.yview)
     log.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right", fill="y", pady=6)
@@ -111,14 +279,47 @@ def launch():
         log.see("end")
         log.configure(state="disabled")
 
-    def run(command, *args):
+    def prepare():
         nonlocal process, task_dir
-        if process is not None:
+        if closing or process is not None:
             return
+        if not project.get().strip():
+            messagebox.showinfo("MoonStem", "Choose a project folder.", parent=root)
+            return
+        path = Path(project.get().strip()).expanduser().resolve()
+        source = None
+        if loaded_project is None:
+            source = Path(stems.get().strip()).expanduser()
+            if not stems.get().strip() or not (source.is_dir() or (source.is_file() and source.suffix.lower() == ".zip")):
+                messagebox.showinfo("MoonStem", "Choose a ZIP file or folder containing WAV stems.", parent=root)
+                return
+            if path == PROJECTS_DIR or path == automatic_parent:
+                generate_project(path, source.name if source.is_dir() else source.stem)
+                path = automatic_path
+            if automatic_path == path:
+                try:
+                    if automatic_parent == PROJECTS_DIR:
+                        automatic_parent.mkdir(parents=True, exist_ok=True)
+                    while True:
+                        try:
+                            path.mkdir()
+                            break
+                        except FileExistsError:
+                            generate_project(automatic_parent, source.name if source.is_dir() else source.stem)
+                            path = automatic_path
+                except OSError as exc:
+                    messagebox.showerror("MoonStem", str(exc), parent=root)
+                    return
+        args = ["--midi", "--project", path]
+        if source is not None:
+            args.extend(["--input", source.resolve()])
+        if no_cleanup.get():
+            args.append("--no-cleanup")
+        args.append("--no-melody" if no_melody.get() else "--extract-melody")
         task_dir = tempfile.TemporaryDirectory(prefix="moonstem-job-")
         cancel_path = Path(task_dir.name) / "cancel"
         try:
-            process = subprocess.Popen(command_line("-m", command, *args), cwd=working_dir, stdout=subprocess.PIPE,
+            process = subprocess.Popen(command_line(*args), cwd=working_dir, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                        errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8",
                                                              "MOONSTEM_CANCEL_FILE": str(cancel_path)},
@@ -126,12 +327,11 @@ def launch():
         except OSError as exc:
             task_dir.cleanup()
             task_dir = None
-            messagebox.showerror("MoonStem", str(exc))
+            messagebox.showerror("MoonStem", str(exc), parent=root)
             return
-        append(f"\n▶ {command.title()}\n")
-        status.set(f"Running {command}…")
-        for widget in buttons:
-            widget.configure(state="disabled")
+        append("\nPrepare MIDI\n")
+        status.set("Preparing MIDI...")
+        update_controls()
         cancel.configure(state="normal")
         job = process
 
@@ -143,95 +343,59 @@ def launch():
 
         threading.Thread(target=watch, daemon=True).start()
 
-    def ingest():
-        if not all(value.get().strip() for value in (project, stems)):
-            messagebox.showinfo("MoonStem", "Choose a project folder and stems.")
+    prepare_button = ttk.Button(left, text="Prepare MIDI", command=prepare, style="Accent.TButton", padding=(12, 14))
+    prepare_button.pack(fill="x", pady=(18, 8))
+    midi_options = ttk.Frame(left)
+    midi_options.pack(fill="x")
+    cleanup_checkbox = ttk.Checkbutton(midi_options, text="don't clean midi", variable=no_cleanup)
+    cleanup_checkbox.pack(side="left", padx=(0, 16))
+    melody_checkbox = ttk.Checkbutton(midi_options, text="don't extract melody", variable=no_melody)
+    melody_checkbox.pack(side="left")
+
+    def update_controls():
+        busy = process is not None
+        for widget in project_controls:
+            widget.configure(state="disabled" if busy else "normal")
+        stem_entry, stem_browse = stem_controls
+        stem_entry.configure(state="disabled" if busy else "readonly" if loaded_project else "normal")
+        stem_browse.configure(state="disabled" if busy or loaded_project else "normal")
+        prepare_button.configure(state="disabled" if busy or selection_error else "normal")
+        for checkbox in (cleanup_checkbox, melody_checkbox):
+            checkbox.configure(state="disabled" if busy else "normal")
+
+    def load_selected_project(*_):
+        nonlocal loaded_project, selection_error
+        if process is not None:
             return
-        extra = []
-        if mix.get().strip():
-            extra.extend(["--mix", Path(mix.get().strip()).expanduser().resolve()])
-        if art.get().strip():
-            extra.extend(["--art", Path(art.get().strip()).expanduser().resolve()])
-        run("midi", "--import-only", "--project", Path(project.get().strip()).expanduser().resolve(),
-            "--input", Path(stems.get().strip()).expanduser().resolve(), *extra)
+        previous = loaded_project
+        loaded_project = None
+        selection_error = False
+        try:
+            path = Path(project.get().strip()).expanduser().resolve() if project.get().strip() else None
+            if path is not None and (path / "project.json").is_file():
+                values, count = project_inputs(path)
+                loaded_project = path
+                stems.set(values["stems"])
+                project_hint.set(f"Loaded ({count} {'stem' if count == 1 else 'stems'})")
+                status.set(f"Ready: {path.name}")
+            else:
+                project_hint.set("Auto-named from stems. Browse for parent or project.")
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+            selection_error = True
+            project_hint.set(f"Cannot load project: {exc}")
+        if loaded_project is None and previous is not None:
+            stems.set("")
+            status.set("Choose stems or a project.")
+        update_controls()
 
-    def existing():
-        if not project.get().strip():
-            messagebox.showinfo("MoonStem", "Choose a project folder first.")
-            return None
-        path = Path(project.get().strip()).expanduser().resolve()
-        if (path / "project.json").is_file():
-            return path
-        messagebox.showinfo("MoonStem", "Choose an existing project or import one first.")
-        return None
-
-    def stage(*args):
-        path = existing()
-        if path:
-            run("midi", "--project", path, *args)
-
-    def open_project():
-        path = existing()
-        if path:
-            try:
-                if os.name == "nt":
-                    os.startfile(path)
-                else:
-                    subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
-            except OSError as exc:
-                messagebox.showerror("MoonStem", str(exc))
-
-    def studio():
-        path = existing()
-        if path:
-            try:
-                editor = subprocess.Popen(command_line("-m", "gui", "--studio", "--project", path), cwd=working_dir,
-                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                          errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-                                          creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-            except OSError as exc:
-                messagebox.showerror("MoonStem", str(exc))
-                return
-
-            def watch_editor():
-                output, _ = editor.communicate()
-                if editor.returncode:
-                    events.put(("studio_error", output.strip() or "Visualizer studio could not start."))
-
-            threading.Thread(target=watch_editor, daemon=True).start()
-
-    def export(*args):
-        path = existing()
-        if path:
-            extra = ["--input", Path(master.get().strip()).expanduser().resolve()] if master.get().strip() else []
-            if visualizer.get():
-                extra.append("--visualizer")
-            run("video", "--project", path, *extra, *args)
-
-    button(left, "Import audio project", ingest, True).pack(fill="x", pady=(13, 15))
-    ttk.Label(left, text="DAW preparation", style="Section.TLabel").pack(anchor="w")
-    row = ttk.Frame(left)
-    row.pack(fill="x", pady=6)
-    button(row, "Analyze", lambda: stage("--analyze-only")).pack(side="left", fill="x", expand=True, padx=(0, 5))
-    button(row, "Prepare MIDI", stage, True).pack(side="left", fill="x", expand=True)
-    button(left, "Open project folder", open_project).pack(fill="x", pady=(0, 12))
-    ttk.Label(left, text="Video export", style="Section.TLabel").pack(anchor="w")
-    field("Custom master WAV (optional)", master, lambda: select(master, types=[("WAV audio", "*.wav")]))
-    ttk.Label(left, text="Default: master.wav inside your project.").pack(anchor="w", pady=(3, 5))
-    ttk.Checkbutton(left, text="Include visualizer", variable=visualizer).pack(anchor="w", pady=4)
-    row = ttk.Frame(left)
-    row.pack(fill="x", pady=5)
-    button(row, "Visualizer studio", studio).pack(side="left", fill="x", expand=True, padx=(0, 5))
-    button(row, "10 sec preview", lambda: export("--preview-seconds", "10")).pack(side="left", fill="x", expand=True)
-    button(left, "Render MP4", export, True).pack(fill="x", pady=(0, 8))
-
-    footer = ttk.Frame(layout)
+    footer = ttk.Frame(midi_tab)
     footer.pack(fill="x", pady=(8, 0))
     ttk.Label(footer, textvariable=status, wraplength=650).pack(side="left")
+
     def cancel_task():
         if process and task_dir and process.poll() is None:
             (Path(task_dir.name) / "cancel").touch()
-            status.set("Cancelling task…")
+            status.set("Cancelling task...")
             cancel.configure(state="disabled")
 
     cancel = ttk.Button(footer, text="Cancel task", state="disabled", command=cancel_task)
@@ -243,36 +407,42 @@ def launch():
             kind, value = events.get_nowait()
             if kind == "text":
                 append(value)
-            elif kind == "studio_error":
-                append(value + "\n")
-                messagebox.showerror("Visualizer studio", value)
             elif kind == "done":
                 was_cancelled = task_dir and (Path(task_dir.name) / "cancel").exists()
                 process = None
                 if task_dir:
                     task_dir.cleanup()
                     task_dir = None
-                if closing:
-                    root.destroy()
-                    return
-                status.set("Task cancelled." if was_cancelled and value != 0 else "Task complete." if value == 0 else f"Task ended (exit {value}). See activity for details.")
-                cancel.configure(state="disabled")
-                for widget in buttons:
-                    widget.configure(state="normal")
+                if not closing:
+                    load_selected_project()  # Import may have completed even if transcription failed.
+                    if was_cancelled and value != 0:
+                        status.set("Task cancelled.")
+                    elif value == 0:
+                        status.set("MIDI ready in midi/.")
+                    else:
+                        status.set(f"Failed (exit {value}). See activity.")
+                    cancel.configure(state="disabled")
+        if closing and process is None and not studio_busy():
+            root.destroy()
+            return
         root.after(100, poll)
 
     def close():
         nonlocal closing
         if closing:
             return
-        if process and not messagebox.askyesno("MoonStem", "Cancel the active task and close MoonStem?"):
-            return
-        if process:
+        if process is not None or studio_busy():
+            if not messagebox.askyesno("MoonStem", "Cancel the active tasks and close MoonStem?", parent=root):
+                return
             closing = True
             cancel_task()
+            close_studio()
         else:
             root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close)
+    project.trace_add("write", load_selected_project)
+    stems.trace_add("write", auto_name)
+    load_selected_project()
     root.after(100, poll)
     root.mainloop()

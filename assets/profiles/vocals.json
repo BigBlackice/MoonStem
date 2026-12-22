@@ -1,0 +1,21 @@
+{
+  "instrument": "vocals",
+  "transcription": {
+    "onset_threshold": 0.57,
+    "frame_threshold": 0.35,
+    "minimum_note_length": 140,
+    "melodia_trick": false
+  },
+  "cleanup": {
+    "minimum_velocity": 10,
+    "minimum_duration_ms": 70,
+    "merge_gap_ms": 40,
+    "suppress_harmonics": true,
+    "max_polyphony": 1,
+    "extract_melody": true
+  },
+  "midi": {
+    "program": 53,
+    "is_drum": false
+  }
+}

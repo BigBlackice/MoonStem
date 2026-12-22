@@ -1,0 +1,31 @@
+{
+  "instrument": "violin",
+  "transcription": {
+    "onset_threshold": 0.65,
+    "frame_threshold": 0.4,
+    "minimum_note_length": 160,
+    "minimum_frequency": 196,
+    "maximum_frequency": 2637,
+    "melodia_trick": false,
+    "multiple_pitch_bends": false
+  },
+  "cleanup": {
+    "enabled": true,
+    "minimum_velocity": 25,
+    "minimum_duration_ms": 100,
+    "merge_gap_ms": 60,
+    "remove_duplicates": true,
+    "remove_pitch_bends": true,
+    "suppress_harmonics": true,
+    "correct_octave_errors": false,
+    "max_polyphony": 1,
+    "extract_melody": true,
+    "quantize_strength": 0.0,
+    "minimum_pitch": 55,
+    "maximum_pitch": 100
+  },
+  "midi": {
+    "program": 40,
+    "is_drum": false
+  }
+}
